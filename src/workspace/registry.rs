@@ -3001,16 +3001,19 @@ const ARCHIVES_CHECKED: &str = "archives-checked";
 /// merged grafts, where nothing in them exists anywhere else: each landed
 /// graft's archive with no `unmerged_head`, judged with the merge's tip as
 /// merged. Its record stays, with its archive time, so it still expires and
-/// can be rebuilt meanwhile. A graft that is busy, or whose archive cannot
-/// be checked or deleted, is kept; the check runs again next time unless
-/// every graft could be decided. A deletion an earlier pass left journaled
-/// is finished. Returns `{name, id, path}` for each archive deleted.
+/// can be rebuilt meanwhile. An archive that holds work is kept. One that
+/// could not be decided (its graft busy, its archive unverified, its check
+/// or deletion failed) is kept too, reported with an `error`, and the pass
+/// runs again next time; once every archive is decided it never runs again.
+/// A deletion an earlier pass left journaled is finished. Returns
+/// `{name, id, path}` for each archive deleted, with `error` for each that
+/// could not be decided.
 pub(super) fn delete_merged_archives(p: &Project) -> Result<Vec<Value>> {
     let marker = p.state.join(ARCHIVES_CHECKED);
     if exists(&marker)? {
         return Ok(Vec::new());
     }
-    let mut deleted = Vec::new();
+    let mut report = Vec::new();
     let mut decided = true;
     if owned_archives(p)?.is_some() {
         for mut r in records(p)? {
@@ -3028,49 +3031,48 @@ pub(super) fn delete_merged_archives(p: &Project) -> Result<Vec<Value>> {
             {
                 continue;
             }
-            let _lock = match workspace_lock(p, &r.name) {
-                Ok(lock) => lock,
-                Err(_) => {
+            let path = r.archive.clone();
+            let deleted = workspace_lock(p, &r.name)
+                .and_then(|_lock| delete_merged_archive(p, &mut r, journaled));
+            match deleted {
+                Ok(true) => report.push(json!({"name": r.name, "id": r.id, "path": path})),
+                Ok(false) => {}
+                Err(error) => {
                     decided = false;
-                    continue;
+                    report.push(json!({"name": r.name, "id": r.id, "path": path,
+                        "error": format!("{error:#}")}));
                 }
-            };
-            match delete_merged_archive(p, &mut r, journaled) {
-                Ok(Some(path)) => {
-                    deleted.push(json!({"name": r.name, "id": r.id, "path": path}));
-                }
-                Ok(None) => {}
-                Err(_) => decided = false,
             }
         }
     }
     if decided {
         crate::registry::atomic(&marker, now().to_string().as_bytes())?;
     }
-    Ok(deleted)
+    Ok(report)
 }
 
 /// Delete the archive of the landed graft `r` if nothing in it exists
-/// anywhere else, or finish its `journaled` deletion, and return the path it
-/// had. None when it is kept: its archive is not verified as the graft's, or
-/// holds work. The caller holds the graft's lock.
-fn delete_merged_archive(p: &Project, r: &mut Record, journaled: bool) -> Result<Option<PathBuf>> {
+/// anywhere else, or finish its `journaled` deletion. Returns whether it was
+/// deleted; false when the archive holds work. An archive that cannot be
+/// verified as the graft's or checked, or whose deletion cannot start or
+/// finish, is an error: it is kept, undecided. The caller holds the graft's
+/// lock.
+fn delete_merged_archive(p: &Project, r: &mut Record, journaled: bool) -> Result<bool> {
     let archive = recorded_archive(p, r)?;
     if !journaled {
+        verify_checkout(p, r, &archive)?;
         let tip = r.plan.as_ref().map(|plan| plan.tip.clone());
-        let unique = verify_checkout(p, r, &archive)
-            .and_then(|()| super::space::unique_work(r, &archive, &p.repo, tip.as_deref()));
-        // What cannot be checked counts as unique, and expires with its age.
-        if !unique.is_ok_and(|found| found.is_empty()) || exists(&discard_path(p, r, false)?)? {
-            return Ok(None);
+        if !super::space::unique_work(r, &archive, &p.repo, tip.as_deref())?.is_empty() {
+            return Ok(false);
         }
+        ensure_unoccupied(&discard_path(p, r, false)?)?;
         r.transition = Some(Transition::Discard {
             status: Status::Landed,
         });
         persist(p, r)?;
     }
     resume(p, r)?;
-    Ok(Some(archive))
+    Ok(true)
 }
 
 /// The prefix an archive's directory takes while `prune --purge-archives`
@@ -3691,11 +3693,15 @@ pub(in crate::workspace) mod tests {
         let f = Fixture::new()?;
         let p = &f.project;
         let clean = f.expired_at_base("clean")?;
+        // Each graft also holds ignored build output. Its work is recorded
+        // without it (`bare`) and with it (`full`).
         let mut cases = Vec::new();
         let mut case = |name: &str, setup: &dyn Fn(&Path) -> Result<()>| -> Result<()> {
             let r = f.expired_at_base(name)?;
             setup(&r.path)?;
-            cases.push((r.clone(), work_in(&r.path)?));
+            let bare = work_in(&r.path)?;
+            build_at(&r.path)?;
+            cases.push((r.clone(), bare, work_in(&r.path)?));
             Ok(())
         };
         let commit = |path: &Path| -> Result<()> {
@@ -3721,13 +3727,7 @@ pub(in crate::workspace) mod tests {
             git::bytes(path, &["checkout", "-q", "--detach"])?;
             commit(path)
         })?;
-        case("ignored", &|path| {
-            fs::create_dir_all(path.join(".git/info"))?;
-            fs::write(path.join(".git/info/exclude"), "build/\n")?;
-            fs::create_dir(path.join("build"))?;
-            fs::write(path.join("build/output"), "build output")?;
-            Ok(())
-        })?;
+        case("ignored", &|_| Ok(()))?;
         case("staged", &|path| {
             fs::write(path.join("new"), "staged only")?;
             git::bytes(path, &["add", "new"])?;
@@ -3742,24 +3742,30 @@ pub(in crate::workspace) mod tests {
             Ok(())
         })?;
         let locked = f.expired_at_base("locked")?;
+        let bare = work_in(&locked.path)?;
+        build_at(&locked.path)?;
         lock(p, &locked.name, &locked.lease, Some("keep"))?;
-        cases.push((load(p, "locked")?, work_in(&locked.path)?));
+        cases.push((load(p, "locked")?, bare, work_in(&locked.path)?));
         let busy = f.expired_at_base("busy")?;
-        cases.push((busy.clone(), work_in(&busy.path)?));
+        let bare = work_in(&busy.path)?;
+        build_at(&busy.path)?;
+        cases.push((busy.clone(), bare, work_in(&busy.path)?));
 
+        // A graft kept for its work is slimmed of its ignored files; one
+        // kept locked, busy or mid-operation is left untouched.
         let expected = [
-            ("branch", "changed"),
-            ("busy", "busy"),
-            ("clean", "eligible"),
-            ("commit", "changed"),
-            ("detached", "changed"),
-            ("gitbusy", "dirty"),
-            ("ignored", "eligible"),
-            ("locked", "locked"),
-            ("staged", "dirty"),
-            ("stash", "changed"),
-            ("tag", "changed"),
-            ("untracked", "dirty"),
+            ("branch", "changed", Some(1)),
+            ("busy", "busy", None),
+            ("clean", "eligible", None),
+            ("commit", "changed", Some(1)),
+            ("detached", "changed", Some(1)),
+            ("gitbusy", "dirty", None),
+            ("ignored", "eligible", None),
+            ("locked", "locked", None),
+            ("staged", "dirty", Some(1)),
+            ("stash", "changed", Some(1)),
+            ("tag", "changed", Some(1)),
+            ("untracked", "dirty", Some(1)),
         ];
         // `exec` holds the graft lock for as long as its program runs.
         let held = workspace_lock(p, &busy.name)?;
@@ -3767,7 +3773,7 @@ pub(in crate::workspace) mod tests {
             let reasons = prune(p, apply)?;
             let reasons: Vec<_> = reasons
                 .iter()
-                .map(|s| (s.name.as_str(), s.reason.unwrap_or_default()))
+                .map(|s| (s.name.as_str(), s.reason.unwrap_or_default(), s.slimmed))
                 .collect();
             let mut wanted = expected.to_vec();
             if apply {
@@ -3776,12 +3782,22 @@ pub(in crate::workspace) mod tests {
                 wanted[6].1 = "deleted";
             }
             assert_eq!(reasons, wanted);
-            for (r, before) in &cases {
+            for (r, bare, full) in &cases {
                 if apply && r.name == "ignored" {
                     assert!(!r.path.exists());
                     continue;
                 }
-                assert_eq!(&work_in(&r.path)?, before, "prune changed {}", r.name);
+                let slimmed = expected
+                    .iter()
+                    .any(|(name, _, slimmed)| *name == r.name && slimmed.is_some());
+                let after = if apply && slimmed { bare } else { full };
+                assert_eq!(&work_in(&r.path)?, after, "prune changed {}", r.name);
+                assert_eq!(
+                    r.path.join("build").exists(),
+                    !(apply && slimmed),
+                    "{}",
+                    r.name
+                );
                 assert!(authenticate(p, &r.name, &r.lease).is_ok());
             }
         }
@@ -3808,10 +3824,90 @@ pub(in crate::workspace) mod tests {
 
     /// Ignore `build/` in graft `r` and fill it with build output.
     fn build_output(r: &Record) -> Result<()> {
-        fs::create_dir_all(r.path.join(".git/info"))?;
-        fs::write(r.path.join(".git/info/exclude"), "build/\n")?;
-        fs::create_dir(r.path.join("build"))?;
-        fs::write(r.path.join("build/output"), "build output")?;
+        build_at(&r.path)
+    }
+
+    /// Ignore `build/` in the graft at `path` and fill it with build output.
+    fn build_at(path: &Path) -> Result<()> {
+        fs::create_dir_all(path.join(".git/info"))?;
+        fs::write(path.join(".git/info/exclude"), "build/\n")?;
+        fs::create_dir(path.join("build"))?;
+        fs::write(path.join("build/output"), "build output")?;
+        Ok(())
+    }
+
+    #[test]
+    fn grafts_kept_untouched_are_never_slimmed() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        // Kept only by untracked files, so the hook runs for each.
+        let refused = f.expired_at_base("refused")?;
+        let skipped = f.expired_at_base("skipped")?;
+        for r in [&refused, &skipped] {
+            fs::write(r.path.join("notes"), "untracked")?;
+        }
+        let nested = f.expired_at_base("nested")?;
+        fs::create_dir(nested.path.join("sub"))?;
+        git::bytes(&nested.path.join("sub"), &["init", "-q", "--template="])?;
+        let linked = f.expired_at_base("linked")?;
+        fs::create_dir_all(linked.path.join(".git/worktrees/elsewhere"))?;
+        // A merge whose plan is pending.
+        let mut merging = f.expired_at_base("merging")?;
+        let tip = git::oid(&merging.path, "HEAD")?;
+        merging.plan = Some(Plan {
+            target: "main".into(),
+            old: tip.clone(),
+            new: tip.clone(),
+            tip,
+        });
+        save(p, &merging)?;
+        let grafts = [&linked, &merging, &nested, &refused, &skipped];
+        for r in grafts {
+            build_output(r)?;
+        }
+        let before: Vec<_> = grafts
+            .iter()
+            .map(|r| work_in(&r.path))
+            .collect::<Result<_>>()?;
+        let mut hook = |r: &Record| -> Result<Vec<Value>> {
+            Ok(match r.name.as_str() {
+                "refused" => vec![json!({"event": "pre-archive", "status": "failed"})],
+                "skipped" => vec![json!({"event": "pre-archive", "status": "skipped"})],
+                _ => Vec::new(),
+            })
+        };
+        for apply in [false, true] {
+            let reasons: Vec<_> = prune_with(p, apply, &mut hook)?
+                .into_iter()
+                .map(|s| (s.name, s.reason.unwrap_or_default(), s.slimmed))
+                .collect();
+            let own =
+                |name: &str, reason: &'static str, slimmed| (name.to_owned(), reason, slimmed);
+            // A preview runs no hook, so it counts what slimming would take.
+            let after_hook = |reason| {
+                if apply {
+                    (reason, None)
+                } else {
+                    ("dirty", Some(1))
+                }
+            };
+            let (refused_reason, refused_slim) = after_hook("hook_failed");
+            let (skipped_reason, skipped_slim) = after_hook("hooks_not_run");
+            assert_eq!(
+                reasons,
+                [
+                    own("linked", "linked_checkouts", None),
+                    own("merging", "transition_in_progress", None),
+                    own("nested", "nested_git_metadata", None),
+                    own("refused", refused_reason, refused_slim),
+                    own("skipped", skipped_reason, skipped_slim),
+                ]
+            );
+            for (r, before) in grafts.iter().zip(&before) {
+                assert_eq!(&work_in(&r.path)?, before, "prune changed {}", r.name);
+                assert!(r.path.join("build/output").exists(), "{}", r.name);
+            }
+        }
         Ok(())
     }
 
@@ -4039,6 +4135,97 @@ pub(in crate::workspace) mod tests {
         assert!(stashed_archive.join("build/output").exists());
         assert!(marker.is_file());
         assert_eq!(delete_merged_archives(p)?, Vec::<Value>::new());
+        Ok(())
+    }
+
+    /// A landed graft archived by a merge, with a commit and build output.
+    fn merged_archive(
+        f: &Fixture,
+        name: &str,
+        unmerged: bool,
+        setup: &dyn Fn(&Path) -> Result<()>,
+    ) -> Result<Record> {
+        let p = &f.project;
+        let mut r = f.expired_at_base(name)?;
+        fs::write(r.path.join("tracked"), format!("{name}\n"))?;
+        git::bytes(&r.path, &["commit", "-qam", name])?;
+        let tip = git::oid(&r.path, "HEAD")?;
+        build_output(&r)?;
+        setup(&r.path)?;
+        r.plan = Some(Plan {
+            target: "main".into(),
+            old: tip.clone(),
+            new: tip.clone(),
+            tip,
+        });
+        save(p, &r)?;
+        // `remove --discard` after the merge landed: later commits unmerged.
+        let later = if unmerged {
+            git::bytes(&r.path, &["commit", "-q", "--allow-empty", "-m", "later"])?;
+            Some(git::oid(&r.path, "HEAD")?)
+        } else {
+            None
+        };
+        let _lock = workspace_lock(p, &r.name)?;
+        retire(
+            p,
+            &r.name,
+            &r.lease,
+            Status::Landed,
+            later.as_deref(),
+            Keep::Archive,
+        )
+    }
+
+    #[test]
+    fn merged_archives_undecided_or_unmerged_are_kept_and_checked_again() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let busy = merged_archive(&f, "busy", false, &|_| Ok(()))?;
+        let unmerged = merged_archive(&f, "unmerged", true, &|_| Ok(()))?;
+        let mut journaled = merged_archive(&f, "journaled", false, &|_| Ok(()))?;
+        let journaled_archive = journaled.archive.clone().context("archive")?;
+        journal_discard(p, &mut journaled, Status::Landed)?;
+        let marker = p.state.join("archives-checked");
+
+        // A busy graft is not decided: reported with its error, kept, and
+        // checked again next time. The journaled deletion is finished.
+        let held = workspace_lock(p, &busy.name)?;
+        let report = delete_merged_archives(p)?;
+        let mut names: Vec<_> = report
+            .iter()
+            .map(|entry| {
+                (
+                    entry["name"].as_str().unwrap_or_default(),
+                    entry.get("error").is_some(),
+                )
+            })
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, [("busy", true), ("journaled", false)]);
+        assert!(!marker.exists());
+        assert!(busy.archive.as_ref().context("archive")?.is_dir());
+        let finished = load_retired(p, &journaled.name, &journaled.lease)?;
+        assert_eq!(
+            (finished.archive, finished.transition.is_none()),
+            (None, true)
+        );
+        assert!(!journaled_archive.exists());
+        drop(held);
+
+        let report = delete_merged_archives(p)?;
+        assert_eq!(
+            report,
+            [json!({"name": "busy", "id": busy.id, "path": busy.archive})]
+        );
+        assert!(marker.is_file());
+        // Commits made after the merge landed keep the archive.
+        let kept = load_retired(p, &unmerged.name, &unmerged.lease)?;
+        assert!(
+            kept.archive
+                .as_ref()
+                .is_some_and(|archive| archive.is_dir())
+        );
         Ok(())
     }
 
