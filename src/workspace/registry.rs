@@ -2802,12 +2802,14 @@ pub struct ArchivePurge {
     archives: Vec<Purgeable>,
 }
 
-/// One archive an [`ArchivePurge`] deletes.
+/// One retired graft an [`ArchivePurge`] deletes: its archive, if it has
+/// one, and its record.
 struct Purgeable {
     name: String,
     id: String,
     archived_at: u64,
-    path: PathBuf,
+    /// None for a graft whose files were already deleted.
+    path: Option<PathBuf>,
 }
 
 impl Purgeable {
@@ -2816,7 +2818,7 @@ impl Purgeable {
             name: r.name.clone(),
             id: r.id.clone(),
             archived_at,
-            path: r.archive.clone().unwrap_or_default(),
+            path: r.archive.clone(),
         }
     }
 
@@ -2869,18 +2871,24 @@ fn purge_unfinished(archive: &Path, id: &str) -> bool {
         })
 }
 
-/// When the archive of `r` was made, if it may be purged: it was made at or
-/// before `cutoff`, or an earlier purge of it was interrupted. A record
-/// without an archive time counts from its last heartbeat. Records being
-/// changed, and those whose archive is not where Graft keeps archives, are
-/// left alone.
+/// When retired graft `r` was archived or its files deleted, if it may be
+/// purged: that was at or before `cutoff`, or an earlier purge of its
+/// archive was interrupted. A record without that time counts from its last
+/// heartbeat. Records being changed, and those whose archive is not where
+/// Graft keeps archives, are left alone.
 fn purgeable(p: &Project, r: &Record, cutoff: u64) -> Option<u64> {
-    let archive = r.archive.as_ref()?;
+    if !r.status.retired() || r.transition.is_some() {
+        return None;
+    }
     let archived = r.archived.unwrap_or(r.heartbeat);
-    (r.status.retired()
-        && r.transition.is_none()
-        && archive_path(p, r, false).ok().as_ref() == Some(archive)
-        && (archived <= cutoff || purge_unfinished(archive, &r.id)))
+    match &r.archive {
+        // Only the record of a deleted graft is left to expire.
+        None => archived <= cutoff,
+        Some(archive) => {
+            archive_path(p, r, false).ok().as_ref() == Some(archive)
+                && (archived <= cutoff || purge_unfinished(archive, &r.id))
+        }
+    }
     .then_some(archived)
 }
 
@@ -2892,9 +2900,9 @@ fn remove_record(p: &Project, id: &str) -> Result<()> {
     sync_directory(&records)
 }
 
-/// The archives of grafts archived at least `days` days ago, and those an
-/// interrupted purge set aside whatever their age. Damaged records are left
-/// alone.
+/// The retired grafts archived or deleted at least `days` days ago, and the
+/// archives an interrupted purge set aside whatever their age. Damaged
+/// records are left alone.
 pub fn archives_to_purge(p: &Project, days: u64) -> Result<ArchivePurge> {
     let cutoff = now().saturating_sub(days.saturating_mul(24 * 60 * 60));
     let mut archives = Vec::new();
@@ -2912,12 +2920,14 @@ pub fn archives_to_purge(p: &Project, days: u64) -> Result<ArchivePurge> {
     })
 }
 
-/// Delete each archive of `purge` with its record, so the graft can no longer
-/// be restored and its recovery lease no longer works, after finishing any
-/// deletion an earlier purge left unfinished. An archive whose record has
-/// changed since `purge` was found is left alone. Each archive is added to
-/// `purged` once its record is gone, so a caller still has the report of
-/// those deleted before an error.
+/// Set each archive of `purge` aside and remove its record, so the graft can
+/// no longer be restored and its recovery lease no longer works, after
+/// finishing any purge an earlier one left unfinished. A graft whose files
+/// were already deleted loses only its record. A record that has changed
+/// since `purge` was found is left alone. Each graft is added to `purged`
+/// once its record is gone, so a caller still has the report of those
+/// purged before an error. The trees set aside are deleted afterwards, by
+/// [`delete_set_aside`], without the project lock.
 pub fn purge_archives(p: &Project, purge: &ArchivePurge, purged: &mut Vec<Value>) -> Result<()> {
     let Some(parent) = owned_archives(p)? else {
         return Ok(());
@@ -2935,8 +2945,8 @@ pub fn purge_archives(p: &Project, purge: &ArchivePurge, purged: &mut Vec<Value>
             continue;
         }
         // A purge stopped before it removed the record leaves the graft in
-        // `list` with no archive to restore. Its record goes first, so a
-        // second interruption leaves only the directory. A record whose
+        // `list` with no archive to restore. Its record goes now, and with
+        // it [`delete_set_aside`] takes the directory. A record whose
         // archive is back in place, or whose graft was restored, is kept.
         if let Some(r) = current.iter().find(|r| r.id == id)
             && let Some(archived_at) = purgeable(p, r, 0)
@@ -2947,14 +2957,10 @@ pub fn purge_archives(p: &Project, purge: &ArchivePurge, purged: &mut Vec<Value>
             remove_record(p, id)?;
             purged.push(Purgeable::of(r, archived_at).report());
         }
-        remove_tree(&entry.path())?;
     }
     let current = records(p)?;
     for planned in &purge.archives {
         let Some(r) = current.iter().find(|r| r.id == planned.id) else {
-            continue;
-        };
-        let Some(archive) = r.archive.as_ref() else {
             continue;
         };
         if purgeable(p, r, purge.cutoff) != Some(planned.archived_at) {
@@ -2962,19 +2968,100 @@ pub fn purge_archives(p: &Project, purge: &ArchivePurge, purged: &mut Vec<Value>
         }
         // The archive leaves its place first, so no restore can find a
         // record whose archive is half deleted; then the record goes.
-        let doomed = parent.join(format!("{PURGING}{}", r.id));
-        if exists(archive)? {
+        if let Some(archive) = r.archive.as_ref()
+            && exists(archive)?
+        {
+            let doomed = parent.join(format!("{PURGING}{}", r.id));
             fs::rename(archive, &doomed)
                 .with_context(|| format!("set aside the archive at {}", archive.display()))?;
             sync_directory(&parent)?;
         }
         remove_record(p, &r.id)?;
         purged.push(planned.report());
-        if exists(&doomed)? {
-            remove_tree(&doomed)?;
-        }
     }
     Ok(())
+}
+
+/// Delete the trees set aside in the archives directory once nothing can
+/// still need them: ignored files a graft shed, always; a deleted graft's
+/// files once its deletion is no longer journaled (the journal finishes it,
+/// and may put the files back); a purged archive once its record is gone.
+/// Only real directories are deleted, never through a link. It runs without
+/// the project lock, so it reads the directory again until a pass deletes
+/// nothing, taking trees set aside meanwhile. A tree that fails is reported
+/// in `failed` and the rest go on.
+pub(super) fn delete_set_aside(p: &Project) -> Result<Value> {
+    let Some(parent) = owned_archives(p)? else {
+        return Ok(json!({"directories": 0, "failed": []}));
+    };
+    let mut directories = 0usize;
+    let mut failed: Vec<Value> = Vec::new();
+    let mut tried = HashSet::new();
+    loop {
+        let mut deleted = false;
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&parent)? {
+            names.push(entry?.file_name());
+        }
+        for name in names {
+            let path = parent.join(&name);
+            if tried.contains(&path) {
+                continue;
+            }
+            let attempt = set_aside_unneeded(p, &name.to_string_lossy()).and_then(|unneeded| {
+                if unneeded && set_aside(&path)? {
+                    remove_tree(&path)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            });
+            match attempt {
+                Ok(false) => {}
+                Ok(true) => {
+                    directories += 1;
+                    deleted = true;
+                }
+                Err(error) => {
+                    tried.insert(path.clone());
+                    failed.push(json!({"path": path, "error": format!("{error:#}")}));
+                }
+            }
+        }
+        if !deleted {
+            break;
+        }
+    }
+    Ok(json!({"directories": directories, "failed": failed}))
+}
+
+/// Whether the entry `name` of the archives directory is a tree set aside
+/// that nothing can still need, judged by its name and the record it names.
+/// A record that exists but cannot be read counts as still needing it.
+fn set_aside_unneeded(p: &Project, name: &str) -> Result<bool> {
+    if name.starts_with(IGNORED) {
+        return Ok(true);
+    }
+    let (id, journaled) = if let Some(id) = name.strip_prefix(DISCARDING) {
+        (id, true)
+    } else if let Some(id) = name.strip_prefix(PURGING) {
+        (id, false)
+    } else {
+        return Ok(false);
+    };
+    let records = record_directory(p, false)?;
+    let file = records.join(format!("{id}.json"));
+    match fs::symlink_metadata(&file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    if !journaled {
+        return Ok(false);
+    }
+    let Ok(r) = read_record(&records, id) else {
+        return Ok(false);
+    };
+    Ok(!matches!(r.transition, Some(Transition::Discard { .. })))
 }
 
 /// Delete the directory tree at `path`. Git marks its object files read-only,
@@ -3017,6 +3104,7 @@ pub fn purge_archived(p: &Project, days: u64, apply: bool) -> Result<Vec<Value>>
     }
     let mut purged = Vec::new();
     purge_archives(p, &purge, &mut purged)?;
+    delete_set_aside(p)?;
     Ok(purged)
 }
 
@@ -3721,11 +3809,14 @@ pub(in crate::workspace) mod tests {
         assert!(!set_aside(&cut).exists());
         assert!(recoverable(p)?.iter().all(|summary| summary.name != "cut"));
 
+        // A directory named for a graft whose record is still there is
+        // kept: without the project lock, a purge of that graft could be
+        // setting its archive aside under that name.
         assert!(record_file(p, &intact)?.exists());
         assert!(intact.archive.as_ref().unwrap().is_dir());
-        assert!(!set_aside(&intact).exists());
+        assert!(set_aside(&intact).is_dir());
         assert_eq!(load(p, &back.name)?.status, Status::Active);
-        assert!(!set_aside(&back).exists());
+        assert!(set_aside(&back).is_dir());
         Ok(())
     }
 
@@ -3816,6 +3907,153 @@ pub(in crate::workspace) mod tests {
         }
         r.transition = Some(Transition::Discard { status });
         persist(p, r)
+    }
+
+    #[test]
+    fn set_aside_trees_are_deleted_only_when_nothing_can_still_need_them() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let mut live = f.expired_at_base("live")?;
+        let archives = archives_dir(p, true)?;
+        let tree = |path: &Path| -> Result<()> {
+            fs::create_dir_all(path.join("objects"))?;
+            Ok(fs::write(path.join("objects").join("pack"), "pack")?)
+        };
+        // Ignored files a graft set aside are always deleted.
+        let ignored = archives.join(format!("{IGNORED}{}", Uuid::new_v4()));
+        tree(&ignored)?;
+        // A deletion still journaled is finished by its journal, so its
+        // files stay until then.
+        let _live_lock = workspace_lock(p, &live.name)?;
+        journal_discard(p, &mut live, Status::Dropped)?;
+        rename_exclusive(&live.path, &aside(p, &live)?)?;
+        // A finished deletion leaves only the files it set aside.
+        let done = f.expired_at_base("done")?;
+        {
+            let _lock = workspace_lock(p, &done.name)?;
+            retire(
+                p,
+                &done.name,
+                &done.lease,
+                Status::Dropped,
+                None,
+                Keep::Nothing,
+            )?;
+        }
+        assert!(aside(p, &done)?.is_dir());
+        // A purge set aside the archive of a graft whose record is still
+        // there; another's record is already gone.
+        let [kept] = <[Record; 1]>::try_from(archived(&f, &["kept"])?).unwrap();
+        let held = archives.join(format!("{PURGING}{}", kept.id));
+        tree(&held)?;
+        let orphan = archives.join(format!("{PURGING}{}", Uuid::new_v4()));
+        tree(&orphan)?;
+        // A link is never followed, and is not a directory to delete.
+        #[cfg(unix)]
+        let (link, target) = {
+            let target = f.temp.path().join("target");
+            tree(&target)?;
+            let link = archives.join(format!("{IGNORED}link"));
+            std::os::unix::fs::symlink(&target, &link)?;
+            (link, target)
+        };
+
+        let report = delete_set_aside(p)?;
+        assert_eq!(report["directories"], 3, "{report}");
+        assert_eq!(report["failed"], json!([]));
+        assert!(!ignored.exists() && !aside(p, &done)?.exists() && !orphan.exists());
+        assert!(aside(p, &live)?.join(".git").is_dir());
+        assert!(held.is_dir() && kept.archive.as_ref().unwrap().is_dir());
+        #[cfg(unix)]
+        {
+            assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
+            assert_eq!(
+                fs::read_to_string(target.join("objects").join("pack"))?,
+                "pack"
+            );
+        }
+
+        // Once its journal finishes the deletion, its files go too.
+        retire(
+            p,
+            &live.name,
+            &live.lease,
+            Status::Dropped,
+            None,
+            Keep::Nothing,
+        )?;
+        assert_eq!(delete_set_aside(p)?["directories"], 1);
+        assert!(!aside(p, &live)?.exists());
+        assert_eq!(delete_set_aside(p)?["directories"], 0);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_set_aside_tree_that_cannot_be_deleted_is_reported_and_the_rest_go() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new()?;
+        let p = &f.project;
+        f.expired_at_base("graft")?;
+        let archives = archives_dir(p, true)?;
+        let stuck = archives.join(format!("{IGNORED}stuck"));
+        let sealed = stuck.join("sealed");
+        fs::create_dir_all(&sealed)?;
+        fs::write(sealed.join("file"), "data")?;
+        let other = archives.join(format!("{IGNORED}other"));
+        fs::create_dir(&other)?;
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o500))?;
+        let report = delete_set_aside(p);
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o700))?;
+        let report = report?;
+        assert_eq!(report["directories"], 1, "{report}");
+        let failed = report["failed"].as_array().context("failed")?;
+        assert_eq!(failed.len(), 1, "{report}");
+        assert_eq!(failed[0]["path"], json!(stuck));
+        assert!(failed[0]["error"].as_str().is_some_and(|e| !e.is_empty()));
+        assert!(!other.exists() && sealed.join("file").exists());
+        // The next run takes it.
+        assert_eq!(delete_set_aside(p)?["directories"], 1);
+        assert!(!stuck.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn deleted_grafts_expire_with_their_records() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let mut deleted = Vec::new();
+        for (name, days) in [("old", 8), ("recent", 1)] {
+            let r = f.expired_at_base(name)?;
+            {
+                let _lock = workspace_lock(p, &r.name)?;
+                retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Nothing)?;
+            }
+            let mut aged = load_retired(p, &r.name, &r.lease)?;
+            assert_eq!(aged.archive, None);
+            aged.archived = Some(now() - days * 24 * 60 * 60);
+            persist(p, &aged)?;
+            deleted.push(aged);
+        }
+        let [old, recent] = <[Record; 2]>::try_from(deleted).unwrap();
+
+        // A preview names the old one, without an archive path.
+        let found = purge_archived(p, 7, false)?;
+        assert_eq!(names(&found), ["old"]);
+        assert_eq!(found[0]["path"], Value::Null);
+        assert!(record_file(p, &old)?.exists());
+
+        // Applied, its record is gone and its lease finds nothing.
+        let purged = purge_archived(p, 7, true)?;
+        assert_eq!(names(&purged), ["old"]);
+        assert_eq!(purged[0]["path"], Value::Null);
+        assert!(!record_file(p, &old)?.exists());
+        assert!(load_retired(p, &old.name, &old.lease).is_err());
+        assert!(!aside(p, &old)?.exists());
+        // The recent one stays restorable by its record.
+        assert!(load_retired(p, &recent.name, &recent.lease).is_ok());
+        assert!(purge_archived(p, 7, true)?.is_empty());
+        Ok(())
     }
 
     #[test]

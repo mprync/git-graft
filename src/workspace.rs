@@ -1284,6 +1284,27 @@ pub(crate) fn run_found(
             drop(hooks);
             drop(lock);
             links::point_back(&p.repo, archived.iter());
+            // The archives purged were only set aside under the lock; their
+            // trees are deleted now, without it.
+            if a.apply && a.purge_archives.is_some() {
+                let deleted =
+                    registry::delete_set_aside(p).and_then(|report| {
+                        match report["failed"]
+                            .as_array()
+                            .and_then(|failed| failed.first())
+                        {
+                            Some(first) => Err(anyhow::anyhow!(
+                                "could not delete {}: {}",
+                                first["path"],
+                                first["error"].as_str().unwrap_or_default()
+                            )),
+                            None => Ok(()),
+                        }
+                    });
+                if failed.is_none() {
+                    failed = deleted.err();
+                }
+            }
             // Prune has archived grafts by now, so a purge that fails carries
             // the whole reply, with the archives it did delete.
             if let Some(error) = failed {
