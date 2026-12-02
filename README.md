@@ -62,7 +62,7 @@ cd -
 git graft merge fix-parser --lease <lease>
 ```
 
-The lease is how git-graft knows a graft is yours, so treat it like a password. A merged graft leaves nothing behind, and `git graft restore` rebuilds it if you need it. Grafts you abandon are cleaned up on their own, and anything you hadn't merged is kept.
+The lease is how git-graft knows a graft is yours, so treat it like a password. A merged graft leaves nothing behind, and `git graft restore` rebuilds it if you need it. Grafts you abandon are cleaned up on their own: anything you hadn't committed or merged is kept, but ignored files such as build output or a local database are deleted.
 
 Install your dependencies once and every new graft gets its own writable `node_modules`, for almost no disk:
 

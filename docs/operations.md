@@ -395,6 +395,16 @@ If `merge --commit` is killed while it stages the graft, it leaves the graft's `
 
 `merge NAME --undo --lease TOKEN` appends a reversal commit only while the destination is still at the recorded merge commit. It works until the graft's record [expires](#expiry).
 
+For a disconnected `add`, retry with the same client-generated, cryptographically random UUIDv4 `request_id` and the same options. The request ID acts as the graft lease; keep it secret and share it only with trusted local tools.
+
+### Interrupted add
+
+If `add` stops before it finishes, for example because it was killed during the checkout, it reports `spawn_incomplete` or leaves a graft with `"status": "pending"`. Until the checkout's index is published, the unfinished graft holds `.git/index.lock`, which Graft writes when it reserves the graft, so Git cannot commit the files that are not checked out yet as deletions. The `spawn_incomplete` recovery message says whether the lock is still held. Do not delete that lock or work in a pending graft.
+
+Retry the same request. Graft deletes nothing then: it archives the whole unfinished attempt under a new lease, then builds the graft again at the same name and path. The reply lists each archived attempt in `archived_attempts`, with its `archive_path` and `lease`, and so do the graft's later `status`, merge and remove receipts, `restore` replies and `prune` entries. Copy anything you need from `archive_path`; its files are kept byte for byte, including untracked, ignored and edited files, until the archive [expires](#expiry). A retry while the first attempt is still running waits for it and returns its graft. On Windows, a process that still has a file open in the attempt can block the archive move; the retry then reports `workspace_busy` and leaves the attempt in place, so retry again once that process exits.
+
+An archived creation that never finished cannot be restored: `restore` with its lease, or with the lease of a pending graft you archived with `remove --discard`, fails with `unfinished_creation` and leaves the archive exactly as it was. `details.archive_path` names it; copy what you need from there, or run `add` again.
+
 ## Retiring grafts
 
 A graft's files are kept only while they hold work that exists nowhere else, and only for a limited time. That work is commits or refs that no branch of the primary contains, a stash, changes to tracked files, untracked files that are not ignored, copies made with `include` that the graft changed, nested Git repositories and linked checkouts. Every other ignored file, such as build output or `node_modules`, is disposable.
@@ -430,6 +440,8 @@ A retired graft expires `recovery_days` after it was retired, 7 by default ([con
 
 A deletion is set aside first under `.retired/`, so an interrupted one never leaves a record pointing at half an archive, and the next cleanup or `prune --apply` finishes it. Only real directories are deleted, never through a link. `deleted` in the reply counts them and lists any that `failed`; these are tried again later. If an expired archive cannot be set aside, the command fails with `purge_failed` after the rest of prune has happened: `details` holds the whole reply, and its `archives.purged` lists what expired before the failure.
 
+A directory in `.retired` that no record names, such as one left after Graft's state was copied or edited by hand, is never deleted: Graft never deletes what it cannot identify, so it stays and takes space. `list` does not show it. Once you are sure nothing in it is needed, delete it yourself, for example `rm -rf <repo>.graft/.retired/<id>`. Leave the entries a record still names, and the ones starting with `.discarding-`, `.purging-` or `.ignored-`, to Graft.
+
 The first `prune --apply` after upgrading from 0.3.0 or earlier also deletes the archives of merged grafts that hold nothing unique, and lists them under `merged_archives`; `prune` without `--apply` lists what it would delete. An archive it keeps is listed once with `kept`: `unmerged_work` when it holds work, or `unreadable` with an `error` when it could not be checked, such as one cut short. One already deleted by hand is skipped. An entry with only an `error`, such as for a graft another command holds, is checked again by the next cleanup, and the pass runs until none is left. Every other old archive expires `recovery_days` after that first run.
 
 ### Cleanup without being asked
@@ -437,16 +449,6 @@ The first `prune --apply` after upgrading from 0.3.0 or earlier also deletes the
 After `add`, `merge` and `remove`, on the command line and over MCP, Graft replies and then starts a detached `prune --apply` for the project. It deletes what those commands set aside, and at most once an hour it prunes and expires too; a `prune --apply` you run counts as that hour's. One runs at a time, with the usual locks. It runs the `pre-archive` hooks as a manual prune does, except that a cleanup started by an MCP host without `--allow-exec` runs none and keeps the grafts that have them (`hooks_not_run`). While hooks [need trust](#hooks), it prunes no graft and records the refusal as `grafts_skipped`; expiry still runs.
 
 `.git/graft/cleanup.log` holds the last run's result or error. Set `GIT_GRAFT_NO_CLEANUP=1` to turn this off; set-aside files then wait for your next `git graft prune --apply`. See [safety and recovery](safety.md).
-
-For a disconnected `add`, retry with the same client-generated, cryptographically random UUIDv4 `request_id` and the same options. The request ID acts as the graft lease; keep it secret and share it only with trusted local tools.
-
-### Interrupted add
-
-If `add` stops before it finishes, for example because it was killed during the checkout, it reports `spawn_incomplete` or leaves a graft with `"status": "pending"`. Until the checkout's index is published, the unfinished graft holds `.git/index.lock`, which Graft writes when it reserves the graft, so Git cannot commit the files that are not checked out yet as deletions. The `spawn_incomplete` recovery message says whether the lock is still held. Do not delete that lock or work in a pending graft.
-
-Retry the same request. Graft deletes nothing then: it archives the whole unfinished attempt under a new lease, then builds the graft again at the same name and path. The reply lists each archived attempt in `archived_attempts`, with its `archive_path` and `lease`, and so do the graft's later `status`, merge and remove receipts, `restore` replies and `prune` entries. Copy anything you need from `archive_path`; its files are kept byte for byte, including untracked, ignored and edited files, until the archive [expires](#expiry). A retry while the first attempt is still running waits for it and returns its graft. On Windows, a process that still has a file open in the attempt can block the archive move; the retry then reports `workspace_busy` and leaves the attempt in place, so retry again once that process exits.
-
-An archived creation that never finished cannot be restored: `restore` with its lease, or with the lease of a pending graft you archived with `remove --discard`, fails with `unfinished_creation` and leaves the archive exactly as it was. `details.archive_path` names it; copy what you need from there, or run `add` again.
 
 ## Uncommitted edits in the primary checkout
 
