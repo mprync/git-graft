@@ -335,6 +335,7 @@ fn prune_all(
         None => Config::read(&p.repo)?.recovery_days(),
     };
     let merged = if a.apply {
+        registry::start_expiry(p)?;
         registry::delete_merged_archives(p)?
     } else {
         Vec::new()

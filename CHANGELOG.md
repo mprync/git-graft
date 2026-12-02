@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-**Upgrade from 0.3.0:** the first cleanup deletes merged archives that hold nothing unmerged, and every other archive older than 7 days (set `recovery_days` in `.graftconfig` to keep them longer). Don't downgrade afterwards.
+**Upgrade from 0.3.0:** the first cleanup deletes merged archives that hold nothing unmerged. Every other archive is kept 7 days from then (set `recovery_days` in `.graftconfig` to keep them longer). Don't downgrade afterwards.
 
 ### Added
 

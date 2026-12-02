@@ -100,6 +100,11 @@ pub struct Record {
     /// have none; their last heartbeat stands in for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<u64>,
+    /// Whether `archived` starts the graft's recovery period: set when this
+    /// Graft retires it. A graft an earlier version retired has none until
+    /// the first cleanup that sees it, which starts its period then.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub expiring: bool,
     /// The graft's HEAD when its files were deleted, to rebuild it at. None
     /// when its branch was unborn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,6 +112,10 @@ pub struct Record {
     /// The lease of the graft a restore rebuilt from this deleted one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebuilt: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Record {
@@ -1815,6 +1824,7 @@ fn resume(p: &Project, r: &mut Record) -> Result<()> {
             relocate(p, r, from.as_deref().unwrap_or(&r.path), &archive, false)?;
             r.status = status;
             r.archived = Some(now());
+            r.expiring = true;
         }
         Transition::Discard { status } => {
             let retired = r.status.retired();
@@ -1845,6 +1855,7 @@ fn resume(p: &Project, r: &mut Record) -> Result<()> {
             r.archive = None;
             if !retired {
                 r.archived = Some(now());
+                r.expiring = true;
             }
         }
         Transition::Restore { lease, port } => {
@@ -1860,6 +1871,7 @@ fn resume(p: &Project, r: &mut Record) -> Result<()> {
             });
             r.archive = None;
             r.archived = None;
+            r.expiring = false;
             r.head = None;
             r.status = if r.initialized {
                 Status::Active
@@ -2105,6 +2117,7 @@ pub(super) fn reserve_locked(
         unmerged_head: None,
         superseded_by: None,
         archived: None,
+        expiring: false,
         head: None,
         rebuilt: None,
     };
@@ -3180,16 +3193,22 @@ fn purge_unfinished(archive: &Path, id: &str) -> bool {
         })
 }
 
-/// When retired graft `r` was archived or its files deleted, if it may be
-/// purged: that was at or before `cutoff`, or an earlier purge of its
-/// archive was interrupted. A record without that time counts from its last
-/// heartbeat. Records being changed, and those whose archive is not where
-/// Graft keeps archives, are left alone.
-fn purgeable(p: &Project, r: &Record, cutoff: u64) -> Option<u64> {
+/// When retired graft `r`'s recovery period started, if it may be purged:
+/// that was at or before `cutoff`, or an earlier purge of its archive was
+/// interrupted. The period starts when Graft archives the graft or deletes
+/// its files. For a graft an earlier version retired it starts when a
+/// cleanup first sees it ([`start_expiry`]), `now` for one none has seen
+/// yet. Records being changed, and those whose archive is not where Graft
+/// keeps archives, are left alone.
+fn purgeable(p: &Project, r: &Record, cutoff: u64, now: u64) -> Option<u64> {
     if !r.status.retired() || r.transition.is_some() {
         return None;
     }
-    let archived = r.archived.unwrap_or(r.heartbeat);
+    let archived = if r.expiring {
+        r.archived.unwrap_or(r.heartbeat)
+    } else {
+        now
+    };
     match &r.archive {
         // Only the record of a deleted graft is left to expire.
         None => archived <= cutoff,
@@ -3199,6 +3218,24 @@ fn purgeable(p: &Project, r: &Record, cutoff: u64) -> Option<u64> {
         }
     }
     .then_some(archived)
+}
+
+/// Start the recovery period of each retired graft an earlier version of
+/// Graft retired, now, the first time a cleanup sees it: such a graft never
+/// expired before, so it keeps the whole period instead of expiring at once
+/// by its age. Each record is written whole, so an interrupted pass leaves
+/// the rest to the next cleanup, which starts their period later. Records
+/// being changed are left until they are not.
+pub(super) fn start_expiry(p: &Project) -> Result<()> {
+    let at = now();
+    for mut r in records(p)? {
+        if r.status.retired() && !r.expiring && r.transition.is_none() {
+            r.archived = Some(at);
+            r.expiring = true;
+            persist(p, &r)?;
+        }
+    }
+    Ok(())
 }
 
 /// Remove the record of graft `id`, the last trace of it once its archive is
@@ -3213,11 +3250,12 @@ fn remove_record(p: &Project, id: &str) -> Result<()> {
 /// archives an interrupted purge set aside whatever their age. Damaged
 /// records are left alone.
 pub fn archives_to_purge(p: &Project, days: u64) -> Result<ArchivePurge> {
-    let cutoff = now().saturating_sub(days.saturating_mul(24 * 60 * 60));
+    let at = now();
+    let cutoff = at.saturating_sub(days.saturating_mul(24 * 60 * 60));
     let mut archives = Vec::new();
     if owned_archives(p)?.is_some() {
         for r in records(p)? {
-            if let Some(archived_at) = purgeable(p, &r, cutoff) {
+            if let Some(archived_at) = purgeable(p, &r, cutoff, at) {
                 archives.push(Purgeable::of(&r, archived_at));
             }
         }
@@ -3258,7 +3296,7 @@ pub fn purge_archives(p: &Project, purge: &ArchivePurge, purged: &mut Vec<Value>
         // it [`delete_set_aside`] takes the directory. A record whose
         // archive is back in place, or whose graft was restored, is kept.
         if let Some(r) = current.iter().find(|r| r.id == id)
-            && let Some(archived_at) = purgeable(p, r, 0)
+            && let Some(archived_at) = purgeable(p, r, 0, now())
             && r.archive
                 .as_deref()
                 .is_some_and(|archive| purge_unfinished(archive, id))
@@ -3272,7 +3310,7 @@ pub fn purge_archives(p: &Project, purge: &ArchivePurge, purged: &mut Vec<Value>
         let Some(r) = current.iter().find(|r| r.id == planned.id) else {
             continue;
         };
-        if purgeable(p, r, purge.cutoff) != Some(planned.archived_at) {
+        if purgeable(p, r, purge.cutoff, now()) != Some(planned.archived_at) {
             continue;
         }
         // The archive leaves its place first, so no restore can find a
@@ -4469,7 +4507,8 @@ pub(in crate::workspace) mod tests {
         let archived = load_retired(p, &old.name, &old.lease)?;
         assert!(archived.archived.is_some_and(|at| at + 5 >= now()));
         let archive = archived.archive.clone().unwrap();
-        // Archived eight days ago, as if by an earlier Graft without the time.
+        // Archived eight days ago, a record without the time counting from
+        // its last heartbeat.
         let mut aged = archived.clone();
         aged.archived = None;
         aged.heartbeat = now() - 8 * 24 * 60 * 60;
@@ -4509,6 +4548,68 @@ pub(in crate::workspace) mod tests {
         // A restored graft has no archive time again.
         let restored = restore(p, &recent.name, &recent.lease)?;
         assert_eq!(restored.archived, None);
+        Ok(())
+    }
+
+    #[test]
+    fn archives_an_earlier_graft_made_expire_from_the_first_cleanup_that_sees_them() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let month = now() - 30 * 24 * 60 * 60;
+        let mut aged = Vec::new();
+        for name in ["earlier", "current"] {
+            let r = f.expired_at_base(name)?;
+            let _lock = workspace_lock(p, &r.name)?;
+            let mut r = retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Archive)?;
+            assert!(r.expiring, "this Graft starts the period when it retires");
+            r.archived = Some(month);
+            r.heartbeat = month;
+            // Graft 0.3.0 recorded the archive time but never expired it.
+            r.expiring = name == "current";
+            persist(p, &r)?;
+            aged.push(r);
+        }
+        let [earlier, current] = <[Record; 2]>::try_from(aged).unwrap();
+        let prune = |apply: bool| -> Result<Value> {
+            f.lock().lock()?;
+            super::super::cleanup::prune(
+                p,
+                &crate::api::Gc {
+                    apply,
+                    purge_cache: false,
+                    purge_archives: None,
+                    background: false,
+                    skip_hooks: false,
+                },
+                f.lock(),
+                None,
+                super::super::hook::Policy::Run,
+            )
+        };
+        // The preview, which changes nothing, keeps the earlier archive too.
+        let preview = prune(false)?;
+        assert_eq!(
+            names(preview["archives"]["purged"].as_array().unwrap()),
+            ["current"]
+        );
+        assert!(!load_retired(p, &earlier.name, &earlier.lease)?.expiring);
+        let started = now();
+        let applied = prune(true)?;
+        assert_eq!(
+            names(applied["archives"]["purged"].as_array().unwrap()),
+            ["current"]
+        );
+        assert!(load_retired(p, &current.name, &current.lease).is_err());
+        let seen = load_retired(p, &earlier.name, &earlier.lease)?;
+        assert!(seen.expiring && seen.archived.is_some_and(|at| at >= started));
+        assert!(earlier.archive.as_ref().unwrap().is_dir());
+        // A later cleanup keeps the time the first one recorded.
+        let again = prune(true)?;
+        assert_eq!(again["archives"]["purged"], json!([]));
+        assert_eq!(
+            load_retired(p, &earlier.name, &earlier.lease)?.archived,
+            seen.archived
+        );
         Ok(())
     }
 
