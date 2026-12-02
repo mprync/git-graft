@@ -4363,7 +4363,6 @@ pub(in crate::workspace) mod tests {
             "{preview}"
         );
         assert!(merged_archive.join(".git").is_dir() && !marker.exists());
-        f.lock().lock()?;
 
         let report = delete_merged_archives(p, true)?;
         assert_eq!(sorted(report), expected);
@@ -4733,9 +4732,11 @@ pub(in crate::workspace) mod tests {
     }
 
     /// `prune`, or with `apply` `prune --apply`, as the command runs it.
+    /// Run the `prune` command under the project lock the fixture holds,
+    /// which it releases, then hold the lock again. A second lock through
+    /// the same handle would wait forever on Windows.
     fn prune_command(f: &Fixture, apply: bool) -> Result<Value> {
-        f.lock().lock()?;
-        super::super::cleanup::prune(
+        let reply = super::super::cleanup::prune(
             &f.project,
             &crate::api::Gc {
                 apply,
@@ -4747,7 +4748,9 @@ pub(in crate::workspace) mod tests {
             f.lock(),
             None,
             super::super::hook::Policy::Run,
-        )
+        )?;
+        f.lock().lock()?;
+        Ok(reply)
     }
 
     #[test]
