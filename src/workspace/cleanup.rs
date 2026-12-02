@@ -190,9 +190,10 @@ fn delete_set_aside(p: &Project) -> Value {
 }
 
 /// The `prune` command, holding the project `lock` and the build lock
-/// `builds`. A preview changes nothing. With `apply` it deletes the archives
-/// merges made before Graft deleted merged grafts (once per project),
-/// expires retired grafts older than `--purge-archives` or the project's
+/// `builds`. A preview changes nothing and names what `apply` would do.
+/// With `apply` it starts the recovery period of grafts an earlier version
+/// retired, deletes the archives merges made before Graft deleted merged
+/// grafts (once per project), expires retired grafts older than `--purge-archives` or the project's
 /// `recovery_days`, prunes the expired grafts, then releases the locks and
 /// deletes what was set aside. `--background` runs [`background`] instead,
 /// before the project is opened.
@@ -334,12 +335,10 @@ fn prune_all(
         Some(days) => days,
         None => Config::read(&p.repo)?.recovery_days(),
     };
-    let merged = if a.apply {
+    if a.apply {
         registry::start_expiry(p)?;
-        registry::delete_merged_archives(p)?
-    } else {
-        Vec::new()
-    };
+    }
+    let merged = registry::delete_merged_archives(p, a.apply)?;
     // The grafts to expire are found before prune deletes anything, so it
     // never expires a graft it has just deleted.
     let purge = registry::archives_to_purge(p, days)?;

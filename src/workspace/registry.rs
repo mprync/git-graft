@@ -3069,24 +3069,37 @@ impl<F: FnMut(&Record) -> Result<Vec<Value>>> PruneHost for F {
 /// The file whose presence says the archives a project had before Graft
 /// deleted merged grafts were checked, by [`delete_merged_archives`].
 const ARCHIVES_CHECKED: &str = "archives-checked";
+/// The landed archives [`delete_merged_archives`] decided to keep before it
+/// could finish, so it neither checks nor reports them again.
+const ARCHIVES_KEPT: &str = "archives-kept";
 
 /// Delete, once per project, the archives merges made before Graft deleted
 /// merged grafts, where nothing in them exists anywhere else: each landed
 /// graft's archive with no `unmerged_head`, judged with the merge's tip as
 /// merged. Its record stays, with its archive time, so it still expires and
-/// can be rebuilt meanwhile. An archive that holds work is kept. One that
-/// could not be decided (its graft busy, its archive unverified, its check
-/// or deletion failed) is kept too, reported with an `error`, and the pass
-/// runs again next time; once every archive is decided it never runs again.
-/// A deletion an earlier pass left journaled is finished. Without a graft
-/// root nothing can be checked, so nothing is decided. Returns
-/// `{name, id, path}` for each archive deleted, with `error` for each that
-/// could not be decided.
-pub(super) fn delete_merged_archives(p: &Project) -> Result<Vec<Value>> {
+/// can be rebuilt meanwhile. An archive that holds work is kept, and so is
+/// one that cannot be checked, such as one cut short: Graft never deletes
+/// what it cannot judge. Both are decided. One already gone has nothing left
+/// to delete. An archive whose graft is busy, or whose deletion cannot start
+/// or finish, is kept undecided, reported with an `error`, and the pass
+/// runs again next time without checking or reporting again the archives it
+/// kept; once every archive is decided it never runs again. A deletion an
+/// earlier pass left journaled is finished. Without a graft root nothing can
+/// be checked, so nothing is decided. A preview, without `apply`, changes
+/// nothing and reports what `apply` would. Returns `{name, id, path}` for
+/// each archive deleted, with `kept` (`unmerged_work` or `unreadable`) for
+/// each kept, and `error` for each that could not be checked or decided.
+pub(super) fn delete_merged_archives(p: &Project, apply: bool) -> Result<Vec<Value>> {
     let marker = p.state.join(ARCHIVES_CHECKED);
     if exists(&marker)? || !exists(&p.root)? {
         return Ok(Vec::new());
     }
+    let progress = p.state.join(ARCHIVES_KEPT);
+    // A list that cannot be read only means checking those archives again.
+    let mut kept: Vec<String> = fs::read(&progress)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
     let mut report = Vec::new();
     let mut decided = true;
     if owned_archives(p)?.is_some() {
@@ -3101,45 +3114,101 @@ pub(super) fn delete_merged_archives(p: &Project) -> Result<Vec<Value>> {
             };
             if r.status != Status::Landed
                 || r.archive.is_none()
-                || r.unmerged_head.is_some()
                 || r.plan.is_none()
+                || kept.contains(&r.id)
             {
                 continue;
             }
-            let path = r.archive.clone();
-            let deleted = workspace_lock(p, &r.name)
-                .and_then(|_lock| delete_merged_archive(p, &mut r, journaled));
-            match deleted {
-                Ok(true) => report.push(json!({"name": r.name, "id": r.id, "path": path})),
-                Ok(false) => {}
+            let mut entry = json!({"name": r.name, "id": r.id, "path": r.archive});
+            let verdict = if r.unmerged_head.is_some() {
+                Ok(Verdict::Keep("unmerged_work", None))
+            } else {
+                workspace_lock(p, &r.name).and_then(|_lock| {
+                    let verdict = if journaled {
+                        Verdict::Delete
+                    } else {
+                        judge_merged_archive(p, &r)
+                    };
+                    if apply && verdict == Verdict::Delete {
+                        discard_merged_archive(p, &mut r, journaled)?;
+                    }
+                    Ok(verdict)
+                })
+            };
+            match verdict {
+                Ok(Verdict::Delete) => report.push(entry),
+                Ok(Verdict::Gone) => {}
+                Ok(Verdict::Keep(why, error)) => {
+                    entry["kept"] = json!(why);
+                    if let Some(error) = error {
+                        entry["error"] = json!(error);
+                    }
+                    report.push(entry);
+                    kept.push(r.id.clone());
+                }
                 Err(error) => {
                     decided = false;
-                    report.push(json!({"name": r.name, "id": r.id, "path": path,
-                        "error": format!("{error:#}")}));
+                    entry["error"] = json!(format!("{error:#}"));
+                    report.push(entry);
                 }
             }
         }
     }
-    if decided {
-        crate::registry::atomic(&marker, now().to_string().as_bytes())?;
+    if apply {
+        if decided {
+            crate::registry::atomic(&marker, now().to_string().as_bytes())?;
+            match fs::remove_file(&progress) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+                _ => {}
+            }
+        } else {
+            crate::registry::atomic(&progress, &serde_json::to_vec(&kept)?)?;
+        }
     }
     Ok(report)
 }
 
-/// Delete the archive of the landed graft `r` if nothing in it exists
-/// anywhere else, or finish its `journaled` deletion. Returns whether it was
-/// deleted; false when the archive holds work. An archive that cannot be
-/// verified as the graft's or checked, or whose deletion cannot start or
-/// finish, is an error: it is kept, undecided. The caller holds the graft's
-/// lock.
-fn delete_merged_archive(p: &Project, r: &mut Record, journaled: bool) -> Result<bool> {
-    let archive = recorded_archive(p, r)?;
+/// What [`delete_merged_archives`] does with one landed archive.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Nothing in it exists anywhere else.
+    Delete,
+    /// It is no longer there: nothing to delete.
+    Gone,
+    /// It holds work, or could not be checked, with the error.
+    Keep(&'static str, Option<String>),
+}
+
+/// Whether the archive of the landed graft `r` can be deleted. One that
+/// cannot be verified as the graft's or checked is kept. The caller holds
+/// the graft's lock.
+fn judge_merged_archive(p: &Project, r: &Record) -> Verdict {
+    let unreadable = |error: anyhow::Error| Verdict::Keep("unreadable", Some(format!("{error:#}")));
+    let archive = match recorded_archive(p, r) {
+        Ok(archive) => archive,
+        Err(error) => return unreadable(error),
+    };
+    match fs::symlink_metadata(&archive) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Verdict::Gone,
+        Err(error) => return unreadable(error.into()),
+        Ok(_) => {}
+    }
+    if let Err(error) = verify_checkout(p, r, &archive) {
+        return unreadable(error);
+    }
+    let tip = r.plan.as_ref().map(|plan| plan.tip.as_str());
+    match super::space::unique_work(r, &archive, &p.repo, tip) {
+        Ok(found) if found.is_empty() => Verdict::Delete,
+        Ok(_) => Verdict::Keep("unmerged_work", None),
+        Err(error) => unreadable(error),
+    }
+}
+
+/// Delete the archive of the landed graft `r`, judged to hold nothing
+/// unique, or finish its `journaled` deletion. One whose deletion cannot
+/// start or finish is an error. The caller holds the graft's lock.
+fn discard_merged_archive(p: &Project, r: &mut Record, journaled: bool) -> Result<()> {
     if !journaled {
-        verify_checkout(p, r, &archive)?;
-        let tip = r.plan.as_ref().map(|plan| plan.tip.clone());
-        if !super::space::unique_work(r, &archive, &p.repo, tip.as_deref())?.is_empty() {
-            return Ok(false);
-        }
         ensure_unoccupied(&discard_path(p, r, false)?)?;
         r.transition = Some(Transition::Discard {
             status: Status::Landed,
@@ -3147,8 +3216,7 @@ fn delete_merged_archive(p: &Project, r: &mut Record, journaled: bool) -> Result
         });
         persist(p, r)?;
     }
-    resume(p, r)?;
-    Ok(true)
+    resume(p, r)
 }
 
 /// The prefix an archive's directory takes while `prune --purge-archives`
@@ -4258,12 +4326,33 @@ pub(in crate::workspace) mod tests {
         );
         let marker = p.state.join("archives-checked");
         assert!(!marker.exists());
+        let expected = [
+            json!({"name": "merged", "id": merged.id, "path": merged_archive}),
+            json!({"name": "stashed", "id": stashed.id, "path": stashed_archive,
+                "kept": "unmerged_work"}),
+        ];
+        let sorted = |mut report: Vec<Value>| {
+            report.sort_by_key(|entry| entry["name"].as_str().map(str::to_owned));
+            report
+        };
 
-        let report = delete_merged_archives(p)?;
+        // A preview names what --apply deletes and keeps, and changes nothing.
+        let preview = prune_command(&f, false)?;
         assert_eq!(
-            report,
-            [json!({"name": "merged", "id": merged.id, "path": merged_archive})]
+            sorted(
+                preview["merged_archives"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            ),
+            expected,
+            "{preview}"
         );
+        assert!(merged_archive.join(".git").is_dir() && !marker.exists());
+        f.lock().lock()?;
+
+        let report = delete_merged_archives(p, true)?;
+        assert_eq!(sorted(report), expected);
         let deleted = load_retired(p, &merged.name, &merged.lease)?;
         assert_eq!(
             (
@@ -4279,7 +4368,7 @@ pub(in crate::workspace) mod tests {
         assert_eq!(kept.archive.as_ref(), Some(&stashed_archive));
         assert!(stashed_archive.join("build/output").exists());
         assert!(marker.is_file());
-        assert_eq!(delete_merged_archives(p)?, Vec::<Value>::new());
+        assert_eq!(delete_merged_archives(p, true)?, Vec::<Value>::new());
         Ok(())
     }
 
@@ -4333,21 +4422,40 @@ pub(in crate::workspace) mod tests {
         journal_discard(p, &mut journaled, Status::Landed)?;
         let marker = p.state.join("archives-checked");
 
+        // An archive deleted by hand has nothing left to delete; one cut
+        // short cannot be checked, so it is kept.
+        let missing = merged_archive(&f, "missing", false, &|_| Ok(()))?;
+        fs::remove_dir_all(missing.archive.as_ref().context("archive")?)?;
+        let partial = merged_archive(&f, "partial", false, &|_| Ok(()))?;
+        let partial_archive = partial.archive.clone().context("archive")?;
+        fs::remove_file(partial_archive.join(".git").join("HEAD"))?;
+
         // A busy graft is not decided: reported with its error, kept, and
-        // checked again next time. The journaled deletion is finished.
+        // checked again next time. The journaled deletion is finished. The
+        // others are decided, each reported once.
         let held = workspace_lock(p, &busy.name)?;
-        let report = delete_merged_archives(p)?;
+        let report = delete_merged_archives(p, true)?;
         let mut names: Vec<_> = report
             .iter()
             .map(|entry| {
                 (
                     entry["name"].as_str().unwrap_or_default(),
+                    entry["kept"].as_str().unwrap_or_default(),
                     entry.get("error").is_some(),
                 )
             })
             .collect();
         names.sort_unstable();
-        assert_eq!(names, [("busy", true), ("journaled", false)]);
+        assert_eq!(
+            names,
+            [
+                ("busy", "", true),
+                ("journaled", "", false),
+                ("partial", "unreadable", true),
+                ("unmerged", "unmerged_work", false),
+            ]
+        );
+        assert!(partial_archive.is_dir());
         assert!(!marker.exists());
         assert!(busy.archive.as_ref().context("archive")?.is_dir());
         let finished = load_retired(p, &journaled.name, &journaled.lease)?;
@@ -4358,12 +4466,15 @@ pub(in crate::workspace) mod tests {
         assert!(!journaled_archive.exists());
         drop(held);
 
-        let report = delete_merged_archives(p)?;
+        let report = delete_merged_archives(p, true)?;
         assert_eq!(
             report,
             [json!({"name": "busy", "id": busy.id, "path": busy.archive})]
         );
         assert!(marker.is_file());
+        assert!(!p.state.join(ARCHIVES_KEPT).exists());
+        assert_eq!(delete_merged_archives(p, true)?, Vec::<Value>::new());
+        assert!(partial_archive.is_dir());
         // Commits made after the merge landed keep the archive.
         let kept = load_retired(p, &unmerged.name, &unmerged.lease)?;
         assert!(
@@ -4382,7 +4493,7 @@ pub(in crate::workspace) mod tests {
         let marker = p.state.join(ARCHIVES_CHECKED);
         // A project that never had a graft.
         assert!(!p.root.exists());
-        assert_eq!(delete_merged_archives(p)?, Vec::<Value>::new());
+        assert_eq!(delete_merged_archives(p, true)?, Vec::<Value>::new());
         assert!(archives_to_purge(p, 0)?.report().is_empty());
         assert_eq!(delete_set_aside(p)?, nothing);
         assert!(set_aside_pending(p)?.is_empty());
@@ -4390,13 +4501,13 @@ pub(in crate::workspace) mod tests {
         let merged = merged_archive(&f, "merged", false, &|_| Ok(()))?;
         let aside = p.root.with_extension("aside");
         fs::rename(&p.root, &aside)?;
-        assert_eq!(delete_merged_archives(p)?, Vec::<Value>::new());
+        assert_eq!(delete_merged_archives(p, true)?, Vec::<Value>::new());
         assert!(archives_to_purge(p, 0)?.report().is_empty());
         assert_eq!(delete_set_aside(p)?, nothing);
         assert!(!marker.exists() && !p.root.exists());
         fs::rename(&aside, &p.root)?;
         assert_eq!(
-            delete_merged_archives(p)?,
+            delete_merged_archives(p, true)?,
             [json!({"name": "merged", "id": merged.id, "path": merged.archive})]
         );
         Ok(())
@@ -4607,6 +4718,24 @@ pub(in crate::workspace) mod tests {
         Ok(())
     }
 
+    /// `prune`, or with `apply` `prune --apply`, as the command runs it.
+    fn prune_command(f: &Fixture, apply: bool) -> Result<Value> {
+        f.lock().lock()?;
+        super::super::cleanup::prune(
+            &f.project,
+            &crate::api::Gc {
+                apply,
+                purge_cache: false,
+                purge_archives: None,
+                background: false,
+                skip_hooks: false,
+            },
+            f.lock(),
+            None,
+            super::super::hook::Policy::Run,
+        )
+    }
+
     #[test]
     fn archives_an_earlier_graft_made_expire_from_the_first_cleanup_that_sees_them() -> Result<()> {
         let f = Fixture::new()?;
@@ -4626,22 +4755,7 @@ pub(in crate::workspace) mod tests {
             aged.push(r);
         }
         let [earlier, current] = <[Record; 2]>::try_from(aged).unwrap();
-        let prune = |apply: bool| -> Result<Value> {
-            f.lock().lock()?;
-            super::super::cleanup::prune(
-                p,
-                &crate::api::Gc {
-                    apply,
-                    purge_cache: false,
-                    purge_archives: None,
-                    background: false,
-                    skip_hooks: false,
-                },
-                f.lock(),
-                None,
-                super::super::hook::Policy::Run,
-            )
-        };
+        let prune = |apply: bool| prune_command(&f, apply);
         // The preview, which changes nothing, keeps the earlier archive too.
         let preview = prune(false)?;
         assert_eq!(

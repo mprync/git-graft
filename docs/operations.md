@@ -430,7 +430,7 @@ A retired graft expires `recovery_days` after it was retired, 7 by default ([con
 
 A deletion is set aside first under `.retired/`, so an interrupted one never leaves a record pointing at half an archive, and the next cleanup or `prune --apply` finishes it. Only real directories are deleted, never through a link. `deleted` in the reply counts them and lists any that `failed`; these are tried again later. If an expired archive cannot be set aside, the command fails with `purge_failed` after the rest of prune has happened: `details` holds the whole reply, and its `archives.purged` lists what expired before the failure.
 
-The first `prune --apply` after upgrading from 0.3.0 or earlier also deletes the archives of merged grafts that hold nothing unique, and reports them under `merged_archives`. Every other old archive expires `recovery_days` after that first run.
+The first `prune --apply` after upgrading from 0.3.0 or earlier also deletes the archives of merged grafts that hold nothing unique, and lists them under `merged_archives`; `prune` without `--apply` lists what it would delete. An archive it keeps is listed once with `kept`: `unmerged_work` when it holds work, or `unreadable` with an `error` when it could not be checked, such as one cut short. One already deleted by hand is skipped. An entry with only an `error`, such as for a graft another command holds, is checked again by the next cleanup, and the pass runs until none is left. Every other old archive expires `recovery_days` after that first run.
 
 ### Cleanup without being asked
 
