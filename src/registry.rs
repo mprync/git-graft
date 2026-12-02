@@ -311,7 +311,7 @@ fn scan_relocation_tree(root: &Path) -> Result<()> {
     while let Some(directory) = pending.pop() {
         let absolute = root.join(&directory);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let names = tree.names(&directory)?;
+        let names = tree.typed_names(&directory)?;
         #[cfg(windows)]
         let (_pins, names) = {
             let mut path = root.to_path_buf();
@@ -321,22 +321,28 @@ fn scan_relocation_tree(root: &Path) -> Result<()> {
                 pins.push(pin_windows_directory(&path)?);
             }
             let names = fs::read_dir(&absolute)?
-                .map(|entry| entry.map(|entry| entry.file_name()))
+                .map(|entry| entry.map(|entry| (entry.file_name(), 0u8)))
                 .collect::<io::Result<Vec<_>>>()?;
             (pins, names)
         };
         let mut head = false;
         let mut objects = false;
         let mut refs = false;
-        for name in names {
+        for (name, kind) in names {
             let child = directory.join(&name);
             if name.eq_ignore_ascii_case(".git") && child != admin {
                 return Err(nested_git_metadata(&root.join(&child)));
             }
+            // An ordinary file or a link, as the directory reports it, needs
+            // no inspection: only a directory is descended into, and it is
+            // checked for a mount first. Anything else is inspected.
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let is_dir = tree
-                .entry_is_directory(&child)
-                .with_context(|| format!("inspect {}", root.join(&child).display()))?;
+            let is_dir = !matches!(kind, libc::DT_REG | libc::DT_LNK)
+                && tree
+                    .entry_is_directory(&child)
+                    .with_context(|| format!("inspect {}", root.join(&child).display()))?;
+            #[cfg(windows)]
+            let _ = kind;
             #[cfg(windows)]
             let is_dir = {
                 let metadata = fs::symlink_metadata(root.join(&child))?;

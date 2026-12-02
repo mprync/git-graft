@@ -249,6 +249,21 @@ impl Root {
         list(fresh)
     }
 
+    /// [`Self::names`], each with the entry's type as the directory reports
+    /// it (`DT_REG`, `DT_DIR`, `DT_LNK`, ...), `DT_UNKNOWN` when it does not.
+    pub(crate) fn typed_names(&self, path: &Path) -> io::Result<Vec<(OsString, u8)>> {
+        let fresh = if path.as_os_str().is_empty() {
+            open_at(
+                &self.directory,
+                OsStr::new("."),
+                libc::O_RDONLY | libc::O_DIRECTORY,
+            )?
+        } else {
+            self.subdirectory(path)?
+        };
+        list_typed(fresh)
+    }
+
     /// Clone the donor directory at `path` to the same relative path under
     /// this root with one APFS call. The destination must not exist; symlinks
     /// are cloned as links and the clone is owned by the caller.
@@ -340,6 +355,14 @@ fn remove_tree_at(parent: &File, name: &CStr) -> io::Result<()> {
 
 /// List a directory's entries, excluding `.` and `..`. Consumes the descriptor.
 fn list(fresh: File) -> io::Result<Vec<OsString>> {
+    Ok(list_typed(fresh)?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect())
+}
+
+/// [`list`], each entry with its directory entry type.
+fn list_typed(fresh: File) -> io::Result<Vec<(OsString, u8)>> {
     let fd = fresh.into_raw_fd();
     let stream = unsafe { libc::fdopendir(fd) };
     if stream.is_null() {
@@ -364,7 +387,9 @@ fn list(fresh: File) -> io::Result<Vec<OsString>> {
         }
         let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
         if name != b"." && name != b".." {
-            names.push(OsString::from_vec(name.to_vec()));
+            names.push((OsString::from_vec(name.to_vec()), unsafe {
+                (*entry).d_type
+            }));
         }
     };
     unsafe { libc::closedir(stream) };
