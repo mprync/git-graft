@@ -111,7 +111,9 @@ pub(crate) fn start(policy: hook::Policy) {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     // Its own process group, so a terminal's Ctrl-C to the command, or the
-    // end of an MCP host's session, does not stop it.
+    // end of an MCP host's session, does not stop it. On Windows it keeps a
+    // console no one sees, so the Git and hook processes it starts open no
+    // window.
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -120,8 +122,8 @@ pub(crate) fn start(policy: hook::Policy) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
     if let Ok(mut child) = command.spawn() {
         // A long-lived MCP host reaps it; a command exits first and leaves
@@ -158,7 +160,12 @@ impl PruneHost for Host<'_, '_> {
 /// Take the project's cleanup lock without waiting: None while another
 /// cleanup holds it.
 pub(crate) fn try_lock(p: &Project) -> Result<Option<Held>> {
-    let file = crate::registry::open_lock(&p.state.join("cleanup.lock"))?;
+    try_lock_in(&p.state)
+}
+
+/// [`try_lock`] for the project whose state directory is `state`.
+fn try_lock_in(state: &Path) -> Result<Option<Held>> {
+    let file = crate::registry::open_lock(&state.join("cleanup.lock"))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(Held(file))),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
@@ -187,8 +194,8 @@ fn delete_set_aside(p: &Project) -> Value {
 /// merges made before Graft deleted merged grafts (once per project),
 /// expires retired grafts older than `--purge-archives` or the project's
 /// `recovery_days`, prunes the expired grafts, then releases the locks and
-/// deletes what was set aside. `--background` makes it the cleanup Graft
-/// starts on its own; see [`background`].
+/// deletes what was set aside. `--background` runs [`background`] instead,
+/// before the project is opened.
 pub(crate) fn prune(
     p: &Project,
     a: &api::Gc,
@@ -201,77 +208,96 @@ pub(crate) fn prune(
     } else {
         policy
     };
-    if a.background {
-        return background(p, a, lock, builds, policy);
-    }
     prune_all(p, a, lock, builds, policy, false, delete_set_aside)
 }
 
-/// The cleanup Graft starts on its own. One runs at a time: while another
-/// holds the cleanup lock it leaves at once, replying `{"background":
-/// "running"}`. A full prune runs at most every [`THROTTLE_SECS`]; in
-/// between it only deletes the trees set aside. Each run writes what it did
-/// to `cleanup.log` in the state directory, and replies with that.
-fn background(
-    p: &Project,
+/// The cleanup Graft starts on its own, `prune --background`, for the
+/// project at `paths`. One runs at a time: it takes the cleanup lock before
+/// the project lock, and while another cleanup holds it leaves at once,
+/// replying `{"background": "running"}`. A full prune, under the project and
+/// build locks, runs at most every [`THROTTLE_SECS`]; in between it only
+/// deletes the trees set aside, without either lock. Each run writes what it
+/// did to `cleanup.log` in the state directory, and replies with that.
+pub(crate) fn background(
+    paths: crate::registry::Paths,
     a: &api::Gc,
-    lock: &File,
-    builds: Option<Held>,
     policy: hook::Policy,
 ) -> Result<Value> {
-    let Some(held) = try_lock(p)? else {
+    let Some(held) = try_lock_in(&paths.2)? else {
         return Ok(json!({"background": "running"}));
     };
-    let started = now();
-    let full = due(&p.state, started);
-    let deleted = |p: &Project| deletion(registry::delete_set_aside(p));
-    let mut outcome = if full {
-        atomic(&p.state.join(CLEANUP_AT), started.to_string().as_bytes())
-            .and_then(|()| prune_all(p, a, lock, builds, policy, true, deleted))
+    let policy = if a.skip_hooks {
+        hook::Policy::Skip
     } else {
-        drop(builds);
-        lock.unlock()
-            .context("release the project lock")
-            .map(|()| json!({"deleted": deleted(p)}))
+        policy
+    };
+    let started = now();
+    let full = due(&paths.2, started);
+    let (p, lock) = Project::open_at(paths, false)?;
+    let p = &p;
+    p.require_private_state()?;
+    p.require_private_workspaces()?;
+    let deleting = |p: &Project| deletion(registry::delete_set_aside(p));
+    let outcome = if full {
+        atomic(&p.state.join(CLEANUP_AT), started.to_string().as_bytes())
+            .and_then(|()| p.lock_builds(false))
+            .and_then(|builds| prune_all(p, a, &lock, Some(builds), policy, true, deleting))
+    } else {
+        Ok(Value::Null)
+    };
+    // Nothing below needs the project lock, whether the prune released it
+    // or failed first.
+    drop(lock);
+    let mut deleted = match &outcome {
+        Ok(result) if full => result["deleted"].clone(),
+        // A failed purge of archives deleted the trees before it failed.
+        Err(error) if api::error_json(error)["details"]["deleted"].is_object() => {
+            api::error_json(error)["details"]["deleted"].clone()
+        }
+        _ => deleting(p),
     };
     drop(held);
     // A cleanup started while this one held the lock left at once, so the
     // trees set aside meanwhile are this one's to delete. Those that failed
     // already are left to the next cleanup.
-    if let Ok(result) = &mut outcome {
-        let mut failed = HashSet::new();
-        for _ in 0..ROUNDS {
-            failed.extend(
-                result["deleted"]["failed"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|entry| entry["path"].as_str().map(PathBuf::from)),
-            );
-            let pending = registry::set_aside_pending(p).unwrap_or_default();
-            if pending.iter().all(|path| failed.contains(path)) {
-                break;
-            }
-            let Ok(Some(_held)) = try_lock(p) else {
-                break;
-            };
-            let more = deleted(p);
-            let report = &mut result["deleted"];
-            report["directories"] = json!(
-                report["directories"].as_u64().unwrap_or(0)
-                    + more["directories"].as_u64().unwrap_or(0)
-            );
-            if let (Some(all), Some(new)) =
-                (report["failed"].as_array_mut(), more["failed"].as_array())
-            {
-                all.extend(new.iter().cloned());
-            }
+    let mut failed = HashSet::new();
+    for _ in 0..ROUNDS {
+        failed.extend(
+            deleted["failed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["path"].as_str().map(PathBuf::from)),
+        );
+        let pending = registry::set_aside_pending(p).unwrap_or_default();
+        if pending.iter().all(|path| failed.contains(path)) {
+            break;
+        }
+        let Ok(Some(_held)) = try_lock(p) else {
+            break;
+        };
+        let more = deleting(p);
+        deleted["directories"] = json!(
+            deleted["directories"].as_u64().unwrap_or(0)
+                + more["directories"].as_u64().unwrap_or(0)
+        );
+        if let (Some(all), Some(new)) =
+            (deleted["failed"].as_array_mut(), more["failed"].as_array())
+        {
+            all.extend(new.iter().cloned());
         }
     }
     let mut log = json!({"started_at": started, "finished_at": now(), "full": full});
     match outcome {
-        Ok(result) => log["result"] = result,
-        Err(error) => log["error"] = api::error_json(&error),
+        Ok(Value::Null) => log["result"] = json!({"deleted": deleted}),
+        Ok(mut result) => {
+            result["deleted"] = deleted;
+            log["result"] = result;
+        }
+        Err(error) => {
+            log["error"] = api::error_json(&error);
+            log["deleted"] = deleted;
+        }
     }
     atomic(&p.state.join(CLEANUP_LOG), log.to_string().as_bytes())?;
     Ok(log)
@@ -395,6 +421,11 @@ mod tests {
         }
     }
 
+    /// `prune --background` for `p`, as the command line runs it.
+    fn run(p: &Project, a: &api::Gc) -> Result<Value> {
+        super::background(Project::paths(&p.repo)?, a, hook::Policy::Run)
+    }
+
     #[test]
     fn throttle_is_due_when_missing_garbled_or_an_hour_old() -> Result<()> {
         let f = Fixture::new()?;
@@ -418,7 +449,8 @@ mod tests {
         let f = Fixture::new()?;
         let p = &f.project;
         let held = try_lock(p)?.context("the cleanup lock is free")?;
-        let reply = prune(p, &background(), f.lock(), None, hook::Policy::Run)?;
+        // It leaves without waiting for the project lock the fixture holds.
+        let reply = run(p, &background())?;
         assert_eq!(reply, json!({"background": "running"}));
         assert!(!p.state.join(CLEANUP_LOG).exists());
         assert!(!p.state.join(CLEANUP_AT).exists());
@@ -437,16 +469,15 @@ mod tests {
                 p.state.join(CLEANUP_LOG),
             )?)?)
         };
-        prune(p, &background(), f.lock(), None, hook::Policy::Run)?;
+        f.lock().unlock()?;
+        run(p, &background())?;
         let first = log()?;
         assert_eq!(first["full"], true, "{first}");
         assert!(first["result"]["retained"].is_array(), "{first}");
         assert!(first["started_at"].as_u64() <= first["finished_at"].as_u64());
         let at: u64 = fs::read_to_string(p.state.join(CLEANUP_AT))?.parse()?;
         assert_eq!(Some(at), first["started_at"].as_u64());
-        // Each run releases the project lock; take it again as a command would.
-        f.lock().lock()?;
-        prune(p, &background(), f.lock(), None, hook::Policy::Run)?;
+        run(p, &background())?;
         let second = log()?;
         assert_eq!(second["full"], false, "{second}");
         assert_eq!(second["result"]["deleted"]["directories"], 0, "{second}");
@@ -470,7 +501,8 @@ mod tests {
             .expect_err("a command refuses hooks that need trust");
         assert_eq!(api::error_json(&refused)["code"], "hooks_untrusted");
         // The background run records the refusal and prunes no graft.
-        let log = prune(p, &background(), f.lock(), None, hook::Policy::Run)?;
+        f.lock().unlock()?;
+        let log = run(p, &background())?;
         assert_eq!(log["full"], true, "{log}");
         assert_eq!(
             log["result"]["grafts_skipped"]["code"], "hooks_untrusted",
@@ -480,12 +512,11 @@ mod tests {
         assert!(idle.path.join(".git").exists());
         // A caller that may not run hooks keeps the graft untouched.
         fs::remove_file(p.state.join(CLEANUP_AT))?;
-        f.lock().lock()?;
         let skipped = api::Gc {
             skip_hooks: true,
             ..background()
         };
-        let log = prune(p, &skipped, f.lock(), None, hook::Policy::Run)?;
+        let log = run(p, &skipped)?;
         assert_eq!(log["result"]["retained"][0]["name"], "idle", "{log}");
         assert_eq!(
             log["result"]["retained"][0]["reason"], "hooks_not_run",
@@ -493,6 +524,29 @@ mod tests {
         );
         assert!(log["result"].get("grafts_skipped").is_none(), "{log}");
         assert!(idle.path.join(".git").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_full_run_still_deletes_what_was_set_aside_and_logs_the_error() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        f.workspace("agent")?;
+        let shed = registry::archives_dir(p, true)?.join(format!("{}shed", registry::IGNORED));
+        fs::create_dir_all(shed.join("target"))?;
+        fs::write(shed.join("target").join("out"), "x")?;
+        // A configuration Graft cannot read fails the prune.
+        fs::write(p.repo.join(".graftconfig"), "{")?;
+        f.lock().unlock()?;
+        let log = run(p, &background())?;
+        assert_eq!(log["full"], true, "{log}");
+        assert!(log["error"].is_object(), "{log}");
+        assert_eq!(log["deleted"]["directories"], 1, "{log}");
+        assert!(!shed.exists());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(p.state.join(CLEANUP_LOG))?)?,
+            log
+        );
         Ok(())
     }
 }

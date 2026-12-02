@@ -1137,6 +1137,13 @@ pub(crate) fn run_found(
         let (primary, _, state, _) = paths;
         return hook::list(&primary, &state);
     }
+    // Background cleanup takes the cleanup lock before the project lock,
+    // and the build lock only when a full prune is due.
+    if let Command::Gc(a) = &command
+        && a.background
+    {
+        return cleanup::background(paths, a, hooks);
+    }
     let (p, lock) = Project::open_at(paths, !matches!(&command, Command::Spawn(_)))?;
     let p = &p;
     // Commands that only read, or change one graft's record or a turn, run

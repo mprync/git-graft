@@ -437,6 +437,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn change(name: &str) -> git::Change {
         git::Change {
             status: "!!".to_owned(),
