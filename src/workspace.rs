@@ -716,9 +716,14 @@ fn retire_lean(
             .as_ref()
             .filter(|_| status == Status::Landed)
             .map(|plan| plan.tip.as_str());
+        // Read before the graft is judged, so the deletion can tell whether
+        // it changed since.
+        let seen = registry::git_state(&r.path);
         let unique = space::unique_work(r, &r.path, &p.repo, merged);
-        if unique.as_ref().is_ok_and(Vec::is_empty) {
-            registry::Keep::Nothing
+        if let (Ok(seen), Ok(unique)) = (seen, &unique)
+            && unique.is_empty()
+        {
+            registry::Keep::Nothing { seen }
         } else {
             // Best effort: a failed discard leaves the files in the archive.
             let _ = space::discard_ignored(p, r);

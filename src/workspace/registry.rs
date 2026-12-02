@@ -56,13 +56,16 @@ impl Status {
 }
 
 /// What retiring a graft keeps of its files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Keep {
     /// Move the whole graft into its archive.
     Archive,
     /// Delete the graft's files; only its record stays, to rebuild it from.
-    /// A graft whose creation never finished is archived instead.
-    Nothing,
+    /// A graft whose creation never finished is archived instead. `seen` is
+    /// the [`git_state`] the caller found nothing unique in, read before it
+    /// looked: a graft whose state differs once set aside is archived
+    /// instead, as a process outside Graft's locks changed it meanwhile.
+    Nothing { seen: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,7 +131,7 @@ impl Record {
     pub fn retiring_to(&self) -> Option<Status> {
         match self.transition {
             Some(Transition::Retire { status, .. }) => Some(status),
-            Some(Transition::Discard { status }) if !self.status.retired() => Some(status),
+            Some(Transition::Discard { status, .. }) if !self.status.retired() => Some(status),
             _ => None,
         }
     }
@@ -162,6 +165,9 @@ enum Transition {
     /// first; the record stays, retired to `status`, without an archive.
     Discard {
         status: Status,
+        /// For an active graft, the [`git_state`] it was judged by.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen: Option<String>,
     },
 }
 
@@ -718,7 +724,7 @@ fn validate_record(r: &Record) -> Result<()> {
                 "invalid retirement journal"
             );
         }
-        Some(Transition::Discard { status }) => {
+        Some(Transition::Discard { status, .. }) => {
             ensure!(
                 status.retired()
                     && r.locked.is_none()
@@ -1826,7 +1832,7 @@ fn resume(p: &Project, r: &mut Record) -> Result<()> {
             r.archived = Some(now());
             r.expiring = true;
         }
-        Transition::Discard { status } => {
+        Transition::Discard { status, seen } => {
             let retired = r.status.retired();
             let source = if retired {
                 recorded_archive(p, r)?
@@ -1841,6 +1847,23 @@ fn resume(p: &Project, r: &mut Record) -> Result<()> {
             // end present, the files are already gone.
             if exists(&source)? || exists(&aside)? {
                 relocate(p, r, &source, &aside, false)?;
+            }
+            // A process outside Graft's locks may have committed, moved a
+            // ref or stashed after the caller judged the graft. If its state
+            // is not what was judged, or cannot be read, it is put back and
+            // archived instead.
+            if let Some(seen) = &seen
+                && exists(&aside)?
+                && git_state(&aside).ok().as_ref() != Some(seen)
+            {
+                relocate(p, r, &aside, &r.path, false)?;
+                let archive = archive_path(p, r, true)?;
+                ensure_unoccupied(&archive)?;
+                r.archive = Some(archive);
+                r.head = None;
+                r.transition = Some(Transition::Retire { status, from: None });
+                persist(p, r)?;
+                return resume(p, r);
             }
             // A deleted graft is rebuilt at the commit it was at: a merged
             // one at the merge's tip, an archive at its HEAD.
@@ -2352,14 +2375,18 @@ fn begin_retirement(
             Transition::Retire {
                 status: pending, ..
             }
-            | Transition::Discard { status: pending },
+            | Transition::Discard {
+                status: pending, ..
+            },
         ) => {
             ensure!(
                 *pending == status,
                 "graft already has a retirement in progress"
             );
         }
-        None if keep == Keep::Nothing && r.status == Status::Active => {
+        None if let Keep::Nothing { seen } = keep
+            && r.status == Status::Active =>
+        {
             verify_current(p, r)?;
             require_movable_git(r, &r.path)?;
             let aside = discard_path(p, r, true)?;
@@ -2370,7 +2397,10 @@ fn begin_retirement(
             );
             r.head = head_commit(&r.path)?;
             r.unmerged_head = unmerged_head.map(str::to_owned);
-            r.transition = Some(Transition::Discard { status });
+            r.transition = Some(Transition::Discard {
+                status,
+                seen: Some(seen),
+            });
             persist(p, r)?;
         }
         _ => {
@@ -2461,6 +2491,18 @@ fn retirement_destination(p: &Project, r: &Record) -> Result<(PathBuf, Option<Pa
         "archives must be on the same filesystem as the workspace"
     );
     Ok((archive, from))
+}
+
+/// The Git state of the graft at `path` that a commit, a new branch or tag,
+/// a stash or a checkout changes: the branch HEAD names, the commit it is
+/// at, and every ref with its target.
+pub(super) fn git_state(path: &Path) -> Result<String> {
+    Ok(format!(
+        "{:?} {:?}\n{}",
+        git::symbolic_ref(path, "HEAD")?,
+        head_commit(path)?,
+        git::text(path, &["for-each-ref", "--format=%(objectname) %(refname)"])?
+    ))
 }
 
 /// The commit HEAD names in the graft at `path`, or None while its branch
@@ -3053,6 +3095,7 @@ pub(super) fn delete_merged_archives(p: &Project) -> Result<Vec<Value>> {
                 None => false,
                 Some(Transition::Discard {
                     status: Status::Landed,
+                    ..
                 }) => true,
                 Some(_) => continue,
             };
@@ -3100,6 +3143,7 @@ fn delete_merged_archive(p: &Project, r: &mut Record, journaled: bool) -> Result
         ensure_unoccupied(&discard_path(p, r, false)?)?;
         r.transition = Some(Transition::Discard {
             status: Status::Landed,
+            seen: None,
         });
         persist(p, r)?;
     }
@@ -3553,6 +3597,8 @@ fn prune_one(
             "archived"
         };
         return match resume(p, r) {
+            // A deletion whose graft changed once set aside archived it.
+            Ok(()) if r.archive.is_some() => Ok(("archived", false, None)),
             Ok(()) => Ok((done, false, None)),
             Err(error) if is_nested_git_error(&error) => Ok(("nested_git_metadata", false, None)),
             Err(error) => Err(error),
@@ -3585,6 +3631,9 @@ fn prune_one(
                 } else if exists(&aside)? {
                     "archive_occupied"
                 } else {
+                    // Read before the graft is judged, so a deletion can
+                    // tell whether it changed since.
+                    let mut seen = git_state(&r.path).ok();
                     let (mut reason, mut slim) = eligibility(p, r, endpoint?);
                     // The hook runs for a graft prune would delete, and for
                     // one kept back only by untracked files, which may be the
@@ -3610,6 +3659,7 @@ fn prune_one(
                             } else {
                                 // The hooks had the graft to themselves; check
                                 // again that it is still the checkout Graft created.
+                                seen = git_state(&r.path).ok();
                                 eligibility(p, r, verify_endpoint(p, r, &r.path)?)
                             };
                         }
@@ -3629,13 +3679,19 @@ fn prune_one(
                             }
                         }
                     }
-                    match reason {
-                        Some(reason) => reason,
-                        None if apply => {
-                            begin_retirement(p, r, Status::Dropped, None, Keep::Nothing)?;
-                            "deleted"
+                    match (reason, seen) {
+                        (Some(reason), _) => reason,
+                        (None, None) => "git_state_unverified",
+                        (None, Some(seen)) if apply => {
+                            begin_retirement(p, r, Status::Dropped, None, Keep::Nothing { seen })?;
+                            // One that changed once set aside is archived.
+                            if r.archive.is_some() {
+                                "archived"
+                            } else {
+                                "deleted"
+                            }
                         }
-                        None => "eligible",
+                        (None, Some(_)) => "eligible",
                     }
                 }
             }
@@ -4842,13 +4898,93 @@ pub(in crate::workspace) mod tests {
         Ok(archives_dir(p, true)?.join(format!("{DISCARDING}{}", r.id)))
     }
 
+    /// [`Keep::Nothing`] for the graft `name` as it is now.
+    fn nothing(p: &Project, name: &str) -> Keep {
+        Keep::Nothing {
+            seen: load(p, name)
+                .and_then(|r| git_state(&r.path))
+                .unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn a_graft_changed_before_it_was_set_aside_is_archived_instead() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        for (name, change) in [
+            (
+                "committed",
+                &["commit", "-q", "--allow-empty", "-m", "late"][..],
+            ),
+            ("tagged", &["tag", "late"][..]),
+            ("branched", &["branch", "late"][..]),
+        ] {
+            let r = f.expired_at_base(name)?;
+            // What the uniqueness check saw, before a process outside
+            // Graft's locks changed the graft.
+            let Keep::Nothing { seen } = nothing(p, name) else {
+                unreachable!()
+            };
+            git::bytes(&r.path, change)?;
+            let work = tests::work_in(&r.path)?;
+            let _lock = workspace_lock(p, name)?;
+            let kept = retire(
+                p,
+                name,
+                &r.lease,
+                Status::Dropped,
+                None,
+                Keep::Nothing { seen },
+            )?;
+            let archive = kept.archive.clone().context(name)?;
+            assert_eq!(kept.status, Status::Dropped, "{name}");
+            assert!(kept.transition.is_none(), "{name}");
+            assert_eq!(tests::work_in(&archive)?, work, "{name}");
+            assert!(!aside(p, &kept)?.exists(), "{name}");
+            assert!(!r.path.exists(), "{name}");
+        }
+        // A stash, made while the graft was judged, keeps it too.
+        let r = f.expired_at_base("stashed")?;
+        let Keep::Nothing { seen } = nothing(p, "stashed") else {
+            unreachable!()
+        };
+        fs::write(r.path.join("tracked"), "edited\n")?;
+        git::bytes(&r.path, &["stash", "-q"])?;
+        let _lock = workspace_lock(p, "stashed")?;
+        let kept = retire(
+            p,
+            "stashed",
+            &r.lease,
+            Status::Dropped,
+            None,
+            Keep::Nothing { seen },
+        )?;
+        assert!(
+            kept.archive
+                .is_some_and(|archive| archive.join(".git").is_dir())
+        );
+        // An unchanged graft is deleted.
+        let r = f.expired_at_base("unchanged")?;
+        let _lock = workspace_lock(p, "unchanged")?;
+        let gone = retire(
+            p,
+            "unchanged",
+            &r.lease,
+            Status::Dropped,
+            None,
+            nothing(p, "unchanged"),
+        )?;
+        assert_eq!(gone.archive, None);
+        Ok(())
+    }
+
     /// Journal the discard of `r` to `status` as `begin_retirement` does,
     /// without resuming it.
     fn journal_discard(p: &Project, r: &mut Record, status: Status) -> Result<()> {
         if !r.status.retired() {
             r.head = Some(git::oid(&r.path, "HEAD")?);
         }
-        r.transition = Some(Transition::Discard { status });
+        r.transition = Some(Transition::Discard { status, seen: None });
         persist(p, r)
     }
 
@@ -4895,7 +5031,7 @@ pub(in crate::workspace) mod tests {
                 &done.lease,
                 Status::Dropped,
                 None,
-                Keep::Nothing,
+                nothing(p, &done.name),
             )?;
         }
         assert!(aside(p, &done)?.is_dir());
@@ -4938,7 +5074,7 @@ pub(in crate::workspace) mod tests {
             &live.lease,
             Status::Dropped,
             None,
-            Keep::Nothing,
+            nothing(p, &live.name),
         )?;
         assert_eq!(delete_set_aside(p)?["directories"], 1);
         assert!(!aside(p, &live)?.exists());
@@ -4985,7 +5121,14 @@ pub(in crate::workspace) mod tests {
             let r = f.expired_at_base(name)?;
             {
                 let _lock = workspace_lock(p, &r.name)?;
-                retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Nothing)?;
+                retire(
+                    p,
+                    &r.name,
+                    &r.lease,
+                    Status::Dropped,
+                    None,
+                    nothing(p, &r.name),
+                )?;
             }
             let mut aged = load_retired(p, &r.name, &r.lease)?;
             assert_eq!(aged.archive, None);
@@ -5022,7 +5165,14 @@ pub(in crate::workspace) mod tests {
         recorded(p, &r)?;
         {
             let _lock = workspace_lock(p, &r.name)?;
-            retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Nothing)?;
+            retire(
+                p,
+                &r.name,
+                &r.lease,
+                Status::Dropped,
+                None,
+                nothing(p, &r.name),
+            )?;
         }
         let rebuild = |lease: &str| match restore_locked(p, &r.name, lease, || Ok(()))? {
             Reopen::Rebuild(r) => Ok(r),
@@ -5072,7 +5222,7 @@ pub(in crate::workspace) mod tests {
                 &next.lease,
                 Status::Dropped,
                 None,
-                Keep::Nothing,
+                nothing(p, &next.name),
             )?;
         }
         let error = restore(p, &r.name, &r.lease).unwrap_err();
@@ -5087,7 +5237,14 @@ pub(in crate::workspace) mod tests {
         let r = f.expired_at_base("done")?;
         {
             let _lock = workspace_lock(p, &r.name)?;
-            retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Nothing)?;
+            retire(
+                p,
+                &r.name,
+                &r.lease,
+                Status::Dropped,
+                None,
+                nothing(p, &r.name),
+            )?;
         }
         let mut old = load_retired(p, &r.name, &r.lease)?;
         old.request = json!({"name": "done"});
@@ -5138,7 +5295,14 @@ pub(in crate::workspace) mod tests {
         let r = f.expired_at_base("done")?;
         {
             let _lock = workspace_lock(p, &r.name)?;
-            retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Nothing)?;
+            retire(
+                p,
+                &r.name,
+                &r.lease,
+                Status::Dropped,
+                None,
+                nothing(p, &r.name),
+            )?;
         }
         let other = f.expired_at_base("done")?;
         let error = restore(p, &r.name, &r.lease).unwrap_err();
@@ -5155,7 +5319,14 @@ pub(in crate::workspace) mod tests {
         let r = f.expired_at_base("done")?;
         let head = git::oid(&r.path, "HEAD")?;
         let _lock = workspace_lock(p, &r.name)?;
-        let gone = retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Nothing)?;
+        let gone = retire(
+            p,
+            &r.name,
+            &r.lease,
+            Status::Dropped,
+            None,
+            nothing(p, &r.name),
+        )?;
         assert!(!r.path.exists());
         assert!(
             archives_dir(p, false)?
@@ -5190,7 +5361,15 @@ pub(in crate::workspace) mod tests {
         // A replay returns the same record and changes nothing.
         let record = fs::read(record_file(p, &r)?)?;
         assert_eq!(
-            retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Nothing)?.id,
+            retire(
+                p,
+                &r.name,
+                &r.lease,
+                Status::Dropped,
+                None,
+                nothing(p, &r.name)
+            )?
+            .id,
             r.id
         );
         assert_eq!(fs::read(record_file(p, &r)?)?, record);
@@ -5326,7 +5505,7 @@ pub(in crate::workspace) mod tests {
                 &replaced.lease,
                 Status::Dropped,
                 None,
-                Keep::Nothing
+                nothing(p, &replaced.name)
             )
             .is_err()
         );
@@ -5449,7 +5628,14 @@ pub(in crate::workspace) mod tests {
         lock(p, &r.name, &r.lease, Some("keep"))?;
         let before = work_in(&r.path)?;
         let _lock = workspace_lock(p, &r.name)?;
-        let refused = retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Nothing);
+        let refused = retire(
+            p,
+            &r.name,
+            &r.lease,
+            Status::Dropped,
+            None,
+            nothing(p, &r.name),
+        );
         assert_eq!(code(&refused.unwrap_err()), "workspace_locked");
         assert_eq!(work_in(&r.path)?, before);
         assert_eq!(fs::read_to_string(r.path.join("draft"))?, "unsaved\n");
