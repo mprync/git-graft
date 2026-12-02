@@ -141,11 +141,6 @@ export const cases: Scenario[] = [
       ctx.fail(['remove', 'agent', '--lease', w.lease]);
       assert.equal(readFileSync(join(w.path, 'untracked'), 'utf8'), 'keep');
       rmSync(join(w.path, 'untracked'));
-      mkdirSync(join(w.path, 'ignored'));
-      writeFileSync(join(w.path, 'ignored', 'data'), 'keep ignored');
-      ctx.fail(['remove', 'agent', '--lease', w.lease]);
-      assert.equal(readFileSync(join(w.path, 'ignored', 'data'), 'utf8'), 'keep ignored');
-      rmSync(join(w.path, 'ignored'), { recursive: true });
       writeFileSync(join(w.path, 'tracked.txt'), 'committed\n');
       commit(ctx, w.path, 'unmerged');
       ctx.fail(['remove', 'agent', '--lease', w.lease]);
@@ -162,6 +157,82 @@ export const cases: Scenario[] = [
       assert.equal(result.commit, ctx.git(['rev-parse', 'main']));
       assert.equal(existsSync(w.path), false);
       assert.equal(ctx.git(['branch', '--list', 'graft/agent']), '');
+    },
+  },
+  {
+    name: 'merge deletes the graft with its build output and keeps undo and restore',
+    run(ctx) {
+      const w = ctx.spawn('built');
+      mkdirSync(join(w.path, 'target'));
+      writeFileSync(join(w.path, 'target', 'out'), 'x');
+      writeFileSync(join(w.path, 'feature.txt'), 'f\n');
+      commit(ctx, w.path, 'feature');
+      const merged = ctx.cli(['merge', 'built', '--lease', w.lease]);
+      assert.equal(merged.archived, false);
+      assert.equal(existsSync(w.path), false);
+      // A replay, with the flag older scripts pass, returns the same receipt.
+      assert.equal(ctx.cli(['merge', 'built', '--lease', w.lease, '--discard-ignored']).commit, merged.commit);
+      const archives = join(ctx.root, 'project.graft', '.retired');
+      assert.equal(readdirSync(archives).filter((n) => n.startsWith('.discarding-')).length, 1);
+      // Deletes the set-aside tree; background cleanup is not started in tests.
+      ctx.cli(['prune', '--apply']);
+      assert.deepEqual(readdirSync(archives).filter((n) => /^\.(discarding|ignored|purging)-/.test(n)), []);
+      const undone = ctx.cli(['merge', 'built', '--undo', '--lease', w.lease]);
+      assert.equal(readFileSync(join(ctx.repo, 'tracked.txt'), 'utf8'), 'initial\n');
+      assert.equal(existsSync(join(ctx.repo, 'feature.txt')), false);
+      assert.equal(undone.target, 'main');
+    },
+  },
+  {
+    name: 'squash_merge_deletes_the_graft',
+    run(ctx) {
+      const w = ctx.spawn('squashed');
+      writeFileSync(join(w.path, 'feature.txt'), 'squashed\n');
+      commit(ctx, w.path, 'feature');
+      const merged = ctx.cli(['merge', 'squashed', '--lease', w.lease, '--squash']);
+      assert.equal(merged.archived, false);
+      assert.equal(existsSync(w.path), false);
+      assert.equal(readFileSync(join(ctx.repo, 'feature.txt'), 'utf8'), 'squashed\n');
+    },
+  },
+  {
+    name: 'merge archives a graft with a stash, without its ignored files',
+    run(ctx) {
+      const w = ctx.spawn('stashed');
+      writeFileSync(join(w.path, 'tracked.txt'), 'stashed edit\n');
+      ctx.git(['stash', 'push', '-q'], w.path);
+      mkdirSync(join(w.path, 'target'));
+      writeFileSync(join(w.path, 'target', 'out'), 'x');
+      writeFileSync(join(w.path, 'feature.txt'), 'f\n');
+      commit(ctx, w.path, 'feature');
+      const merged = ctx.cli(['merge', 'stashed', '--lease', w.lease]);
+      assert.equal(merged.archived, true);
+      assert.equal(existsSync(w.path), false);
+      const entry = array(ctx.cli(['list']).recoverable).map(object).find((item) => item.name === 'stashed');
+      assert(entry && typeof entry.archive_path === 'string');
+      assert.equal(existsSync(join(entry.archive_path, 'target')), false);
+      assert.equal(readFileSync(join(entry.archive_path, 'feature.txt'), 'utf8'), 'f\n');
+      assert.equal(ctx.git(['show', 'refs/stash:tracked.txt'], entry.archive_path), 'stashed edit');
+      assert.equal(ctx.cli(['merge', 'stashed', '--lease', w.lease]).archived, true);
+    },
+  },
+  {
+    name: 'merge archives an edited include copy',
+    run(ctx) {
+      writeFileSync(join(ctx.repo, '.gitignore'), 'ignored/\nnode_modules/\ntarget/\n.venv/\n.env\n');
+      commit(ctx, ctx.repo, 'ignore .env');
+      writeFileSync(join(ctx.repo, '.env'), 'SECRET=1\n');
+      const w = ctx.spawn('configured', ['--include', '.env']);
+      assert.equal(readFileSync(join(w.path, '.env'), 'utf8'), 'SECRET=1\n');
+      writeFileSync(join(w.path, '.env'), 'SECRET=2\n');
+      writeFileSync(join(w.path, 'feature.txt'), 'f\n');
+      commit(ctx, w.path, 'feature');
+      const merged = ctx.cli(['merge', 'configured', '--lease', w.lease]);
+      assert.equal(merged.archived, true);
+      const entry = array(ctx.cli(['list']).recoverable).map(object).find((item) => item.name === 'configured');
+      assert(entry && typeof entry.archive_path === 'string');
+      assert.equal(readFileSync(join(entry.archive_path, '.env'), 'utf8'), 'SECRET=2\n');
+      assert.equal(readFileSync(join(ctx.repo, '.env'), 'utf8'), 'SECRET=1\n');
     },
   },
   {
@@ -431,9 +502,8 @@ export const cases: Scenario[] = [
         paths: [
           { path: 'tracked.txt', status: 'modified' },
           { path: 'notes.txt', status: 'untracked' },
-          { path: 'build/', status: 'ignored' },
         ],
-        count: 3,
+        count: 2,
         discard_archives: true,
       };
       const refused = ctx.fail(['remove', 'edited', '--lease', w.lease]);

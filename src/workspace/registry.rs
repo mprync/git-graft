@@ -38,7 +38,6 @@ const PENDING: &str = ".pending-";
 const DISCARDING: &str = ".discarding-";
 /// The prefix, inside the archives directory, of a graft's ignored files
 /// being deleted while the graft itself is kept.
-#[allow(dead_code)]
 pub(super) const IGNORED: &str = ".ignored-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2344,11 +2343,17 @@ fn begin_retirement(
     resume(p, r)
 }
 
-/// Check before applying mutations to the primary. A merge already
-/// interrupted during its archive move can proceed directly to replay.
+/// Check before applying mutations to the primary that the graft can be
+/// both archived and deleted, as which it is retired depends on what it
+/// still holds afterwards. A merge already interrupted during its archive
+/// move or deletion can proceed directly to replay.
 pub fn preflight_retire(p: &Project, r: &Record) -> Result<()> {
     if r.retiring_to().is_none() {
         retirement_destination(p, r)?;
+        if r.transition.is_none() && r.status == Status::Active {
+            // On the archives' filesystem, which the archive check verified.
+            ensure_unoccupied(&discard_path(p, r, true)?)?;
+        }
     }
     Ok(())
 }
@@ -3907,6 +3912,21 @@ pub(in crate::workspace) mod tests {
         }
         r.transition = Some(Transition::Discard { status });
         persist(p, r)
+    }
+
+    #[test]
+    fn preflight_refuses_an_occupied_deletion_destination() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let r = f.expired_at_base("occupied")?;
+        preflight_retire(p, &r)?;
+        // A merge decides only after landing whether to delete the graft,
+        // so it is refused before then when it could not.
+        fs::create_dir(aside(p, &r)?)?;
+        assert!(preflight_retire(p, &r).is_err());
+        fs::remove_dir(aside(p, &r)?)?;
+        preflight_retire(p, &r)?;
+        Ok(())
     }
 
     #[test]

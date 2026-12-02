@@ -543,7 +543,6 @@ pub(crate) fn without_unchanged_copies(
 /// [`without_unchanged_copies`] left, so any entry that is, holds or lies
 /// inside a copied path is one the graft changed. When the graft recorded
 /// copies but their list cannot be read, every entry counts as changed.
-#[allow(dead_code)]
 pub(crate) fn split_changed_copies(
     graft: &Path,
     storage: &Value,

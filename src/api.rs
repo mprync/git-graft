@@ -313,9 +313,10 @@ pub struct Land {
     /// Stage all nonignored changes and commit them on the graft's branch first.
     #[arg(long, value_name = "MESSAGE")]
     pub commit: Option<String>,
-    /// Archive the graft even if it has ignored files. Use the recovery lease to reopen them.
-    #[arg(long)]
+    /// Accepted for older scripts. Ignored files never stop a merge.
+    #[arg(long, hide = true)]
     #[serde(default)]
+    #[schemars(skip)]
     pub discard_ignored: bool,
     /// Attempt offline resolution of supported additive dependency conflicts.
     #[arg(long)]
