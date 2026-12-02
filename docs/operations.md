@@ -432,6 +432,8 @@ An expired graft, one whose lease has not been renewed in time, is handled by wh
 - With uncommitted edits, untracked files, a stash or unmerged commits (`dirty`, `changed`) it is slimmed: only its disposable ignored files are deleted, and it stays active with its lease and work. `slimmed` counts the paths. A slimmed graft is never archived or expired; it stays until someone merges or removes it.
 - Locked grafts, grafts in the middle of an operation or held by another command, and grafts with nested repositories or linked checkouts are left untouched. So are grafts whose `pre-archive` hooks fail (`hook_failed`) or were not allowed to run (`hooks_not_run`).
 
+On a project with many grafts holding large ignored trees, such as `node_modules`, `prune` can take minutes: it reads every expired graft's files, and `--apply` deletes them. The [cleanup](#cleanup-without-being-asked) Graft starts on its own does this in the background, so no command waits for it.
+
 ### Expiry
 
 A retired graft expires `recovery_days` after it was retired, 7 by default ([configure a project](#configure-a-project)). `prune --apply` and the cleanup below then delete its archive, if it has one, and its record. After that it cannot be restored or its merge undone, and its recovery lease finds nothing. Records of deleted grafts do not expire while the directory of grafts is missing.
