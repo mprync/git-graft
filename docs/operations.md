@@ -434,7 +434,7 @@ The first `prune --apply` after upgrading from 0.3.0 or earlier also deletes the
 
 ### Cleanup without being asked
 
-After `add`, `merge` and `remove`, on the command line and over MCP, Graft replies and then starts a detached `prune --apply` for the project. It deletes what those commands set aside, and at most once an hour it prunes and expires too. One runs at a time, with the usual locks. It runs the `pre-archive` hooks as a manual prune does, except that a cleanup started by an MCP host without `--allow-exec` runs none and keeps the grafts that have them (`hooks_not_run`). While hooks [need trust](#hooks), it prunes no graft and records the refusal as `grafts_skipped`; expiry still runs.
+After `add`, `merge` and `remove`, on the command line and over MCP, Graft replies and then starts a detached `prune --apply` for the project. It deletes what those commands set aside, and at most once an hour it prunes and expires too; a `prune --apply` you run counts as that hour's. One runs at a time, with the usual locks. It runs the `pre-archive` hooks as a manual prune does, except that a cleanup started by an MCP host without `--allow-exec` runs none and keeps the grafts that have them (`hooks_not_run`). While hooks [need trust](#hooks), it prunes no graft and records the refusal as `grafts_skipped`; expiry still runs.
 
 `.git/graft/cleanup.log` holds the last run's result or error. Set `GIT_GRAFT_NO_CLEANUP=1` to turn this off; set-aside files then wait for your next `git graft prune --apply`. See [safety and recovery](safety.md).
 

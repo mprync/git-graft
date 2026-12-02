@@ -195,7 +195,8 @@ fn delete_set_aside(p: &Project) -> Value {
 /// retired, deletes the archives merges made before Graft deleted merged
 /// grafts (once per project), expires retired grafts older than `--purge-archives` or the project's
 /// `recovery_days`, prunes the expired grafts, then releases the locks and
-/// deletes what was set aside. `--background` runs [`background`] instead,
+/// deletes what was set aside. An applied prune restarts the hour before
+/// the next background one. `--background` runs [`background`] instead,
 /// before the project is opened.
 pub(crate) fn prune(
     p: &Project,
@@ -209,7 +210,20 @@ pub(crate) fn prune(
     } else {
         policy
     };
-    prune_all(p, a, lock, builds, policy, false, delete_set_aside)
+    let started = now();
+    let pruned = prune_all(p, a, lock, builds, policy, false, delete_set_aside);
+    // A prune that ran stands in for the next hourly one, so the command
+    // that follows starts no other. One refused before it began does not.
+    // The reply matters more than the time, so failing to write it is not
+    // reported.
+    let ran = match &pruned {
+        Ok(_) => true,
+        Err(error) => api::error_json(error)["code"] == "purge_failed",
+    };
+    if a.apply && ran {
+        let _ = atomic(&p.state.join(CLEANUP_AT), started.to_string().as_bytes());
+    }
+    pruned
 }
 
 /// The cleanup Graft starts on its own, `prune --background`, for the
@@ -441,6 +455,27 @@ mod tests {
             fs::write(state.join(CLEANUP_AT), &written)?;
             assert_eq!(due(state, now), expected, "cleanup-at {written:?}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_manual_apply_restarts_the_hourly_timer_and_a_preview_does_not() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        f.workspace("agent")?;
+        let command = |apply: bool| api::Gc {
+            apply,
+            background: false,
+            ..background()
+        };
+        prune(p, &command(false), f.lock(), None, hook::Policy::Run)?;
+        assert!(!p.state.join(CLEANUP_AT).exists());
+        f.lock().lock()?;
+        let started = crate::registry::now();
+        prune(p, &command(true), f.lock(), None, hook::Policy::Run)?;
+        let at: u64 = fs::read_to_string(p.state.join(CLEANUP_AT))?.parse()?;
+        assert!(at >= started, "{at} < {started}");
+        assert!(!due(&p.state, crate::registry::now()));
         Ok(())
     }
 
