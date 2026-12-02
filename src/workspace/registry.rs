@@ -2469,18 +2469,32 @@ pub fn retire(
 
 #[cfg(test)]
 pub fn restore(p: &Project, name: &str, lease: &str) -> Result<Record> {
-    restore_locked(p, name, lease).map(|(r, _lock)| r)
+    match restore_locked(p, name, lease, || Ok(()))? {
+        Reopen::Archive(r, _) | Reopen::Rebuild(r) => Ok(r),
+    }
 }
 
-/// Reopen the archived graft `name`. When this call reopened it, the graft's
-/// lock comes back still held, so the caller can go on working in the graft
-/// before any other command. A repeat of a finished restore returns the
-/// graft as it is, without the lock.
+/// What a restore reopens the graft from.
+pub(super) enum Reopen {
+    /// Its archive was moved back. When this call reopened it, the graft's
+    /// lock comes back still held, so the caller can go on working in the
+    /// graft before any other command. A repeat of a finished restore
+    /// returns the graft as it is, without the lock.
+    Archive(Record, Option<WorkspaceLock>),
+    /// Its files were deleted. The record names, in `rebuilt`, the request
+    /// that builds it again through `add`, so a retry returns the same graft.
+    Rebuild(Record),
+}
+
+/// Reopen the archived or deleted graft `name`. `before_reopen` runs before
+/// an archive is moved back or a pending move finished, so the caller can
+/// refuse first; it is not called for a rebuild, which `add` checks itself.
 pub(super) fn restore_locked(
     p: &Project,
     name: &str,
     lease: &str,
-) -> Result<(Record, Option<WorkspaceLock>)> {
+    before_reopen: impl FnOnce() -> Result<()>,
+) -> Result<Reopen> {
     validate_name(name)?;
     let registry = scan(p)?;
     registry.damaged_name(name)?;
@@ -2492,7 +2506,7 @@ pub(super) fn restore_locked(
     {
         let _lock = workspace_lock(p, name)?;
         verify(p, r)?;
-        return Ok((r.clone(), None));
+        return Ok(Reopen::Archive(r.clone(), None));
     }
     let mut r = known
         .iter()
@@ -2508,20 +2522,33 @@ pub(super) fn restore_locked(
     if matches!(r.transition, Some(Transition::Discard { .. })) {
         resume(p, &mut r)?;
     }
-    if active.as_ref().is_some_and(|active| active.id != r.id) {
+    let deleted = r.archive.is_none() && r.transition.is_none();
+    // The graft an earlier restore rebuilt holds the name; `add` returns it.
+    let rebuilding = |other: &Record| deleted && r.rebuilt.as_ref() == Some(&other.lease);
+    if let Some(active) = active
+        && active.id != r.id
+        && !rebuilding(active)
+    {
+        let what = if deleted {
+            "rebuilding it"
+        } else {
+            "restoring the archive"
+        };
         return Err(fault(
             "already_exists",
-            "Another graft is using this name; merge or remove it before restoring the archive",
+            format!("Another graft is using this name; merge or remove it before {what}"),
             json!({"name": name, "archive_path": r.archive}),
         ));
     }
-    if r.archive.is_none() && r.transition.is_none() {
-        return Err(fault(
-            "restore_unavailable",
-            format!("The files of graft {name} were deleted, so there is no archive to restore"),
-            json!({"name": name, "head": r.head}),
-        ));
+    if deleted {
+        rebuildable(p, known, &r)?;
+        if r.rebuilt.is_none() {
+            r.rebuilt = Some(Uuid::new_v4().to_string());
+            persist(p, &r)?;
+        }
+        return Ok(Reopen::Rebuild(r));
     }
+    before_reopen()?;
     if r.transition.is_none() {
         // A missing or hand-edited archive is left exactly as found.
         let archive = recorded_archive(p, &r)
@@ -2549,7 +2576,71 @@ pub(super) fn restore_locked(
         persist(p, &r)?;
     }
     resume(p, &mut r)?;
-    Ok((r, Some(lock)))
+    Ok(Reopen::Archive(r, Some(lock)))
+}
+
+/// Refuse to rebuild the deleted graft `r` when the graft an earlier
+/// restore rebuilt was retired since, or when the commit it was deleted at
+/// is gone from the primary. The record is left as it is.
+fn rebuildable(p: &Project, known: &[Record], r: &Record) -> Result<()> {
+    if let Some(rebuilt) = &r.rebuilt {
+        let others = known.iter().filter(|other| other.id != r.id);
+        let mut holding = others.clone().filter(|other| other.lease == *rebuilt);
+        // A retry while the rebuilt graft is live returns that graft.
+        if holding.clone().any(|other| !other.status.retired()) {
+            return Ok(());
+        }
+        if holding.next().is_some()
+            || others
+                .flat_map(|other| &other.previous)
+                .any(|old| old.lease == *rebuilt)
+        {
+            return Err(fault(
+                "already_restored",
+                format!(
+                    "Graft {} was already restored, and that graft has since been merged, removed or restored; use the lease its last command returned",
+                    r.name
+                ),
+                json!({"name": r.name}),
+            ));
+        }
+    }
+    let Some(oid) = rebuild_base(r) else {
+        return if r.request["orphan"].is_string() {
+            Ok(())
+        } else {
+            Err(fault(
+                "restore_unavailable",
+                format!(
+                    "Graft {} had no commit when its files were deleted, so it cannot be rebuilt",
+                    r.name
+                ),
+                json!({"name": r.name, "head": r.head}),
+            ))
+        };
+    };
+    let found = git::raw(&p.repo, &["cat-file", "-e", &format!("{oid}^{{commit}}")])?;
+    if !found.status.success() {
+        return Err(fault(
+            "restore_unavailable",
+            format!(
+                "The commit graft {} was deleted at, {oid}, is no longer in the primary, so it cannot be rebuilt",
+                r.name
+            ),
+            json!({"name": r.name, "head": oid}),
+        ));
+    }
+    Ok(())
+}
+
+/// The commit a deleted graft is rebuilt at: the merge's tip for a merged
+/// graft, otherwise its HEAD when its files were deleted. None for a graft
+/// whose branch was unborn.
+pub(super) fn rebuild_base(r: &Record) -> Option<&str> {
+    match (&r.plan, r.status) {
+        (Some(plan), Status::Landed) => Some(&plan.tip),
+        _ => r.head.as_deref(),
+    }
 }
 
 /// Whether any graft may still be live. A damaged record counts as live:
@@ -4077,6 +4168,88 @@ pub(in crate::workspace) mod tests {
     }
 
     #[test]
+    fn restoring_a_deleted_graft_names_one_rebuild_request() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let r = f.expired_at_base("done")?;
+        {
+            let _lock = workspace_lock(p, &r.name)?;
+            retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Nothing)?;
+        }
+        let rebuild = |lease: &str| match restore_locked(p, &r.name, lease, || Ok(()))? {
+            Reopen::Rebuild(r) => Ok(r),
+            Reopen::Archive(..) => bail!("expected a rebuild"),
+        };
+        let first = rebuild(&r.lease)?;
+        let id = first.rebuilt.clone().context("no rebuild request")?;
+        assert_ne!(id, r.lease);
+        assert_eq!(rebuild(&r.lease)?.rebuilt, Some(id.clone()));
+        assert_eq!(
+            load_retired(p, &r.name, &r.lease)?.rebuilt,
+            Some(id.clone())
+        );
+
+        // A commit the primary no longer has refuses and keeps the record.
+        let mut gone = load_retired(p, &r.name, &r.lease)?;
+        gone.rebuilt = None;
+        gone.head = Some("1".repeat(40));
+        persist(p, &gone)?;
+        let record = fs::read(record_file(p, &r)?)?;
+        let error = restore(p, &r.name, &r.lease).unwrap_err();
+        assert_eq!(code(&error), "restore_unavailable");
+        assert_eq!(
+            crate::api::error_json(&error)["details"]["head"],
+            json!("1".repeat(40))
+        );
+        assert_eq!(fs::read(record_file(p, &r)?)?, record);
+
+        // Once the rebuilt graft is retired too, the old lease refuses.
+        let mut done = load_retired(p, &r.name, &r.lease)?;
+        done.head = first.head.clone();
+        done.rebuilt = Some(id.clone());
+        persist(p, &done)?;
+        let mut next = f.expired_at_base("done")?;
+        next.lease = id;
+        persist(p, &next)?;
+        // While the rebuilt graft is live, the restore names it again.
+        assert!(matches!(
+            restore_locked(p, &r.name, &r.lease, || Ok(()))?,
+            Reopen::Rebuild(_)
+        ));
+        {
+            let _lock = workspace_lock(p, &next.name)?;
+            retire(
+                p,
+                &next.name,
+                &next.lease,
+                Status::Dropped,
+                None,
+                Keep::Nothing,
+            )?;
+        }
+        let error = restore(p, &r.name, &r.lease).unwrap_err();
+        assert_eq!(code(&error), "already_restored");
+        Ok(())
+    }
+
+    #[test]
+    fn a_deleted_graft_whose_name_is_taken_is_not_rebuilt() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let r = f.expired_at_base("done")?;
+        {
+            let _lock = workspace_lock(p, &r.name)?;
+            retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Nothing)?;
+        }
+        let other = f.expired_at_base("done")?;
+        let error = restore(p, &r.name, &r.lease).unwrap_err();
+        assert_eq!(code(&error), "already_exists");
+        assert_eq!(load_retired(p, &r.name, &r.lease)?.rebuilt, None);
+        assert_eq!(load(p, &other.name)?.lease, other.lease);
+        Ok(())
+    }
+
+    #[test]
     fn deleting_a_graft_sets_it_aside_and_keeps_a_restorable_record() -> Result<()> {
         let f = Fixture::new()?;
         let p = &f.project;
@@ -4289,7 +4462,7 @@ pub(in crate::workspace) mod tests {
     }
 
     #[test]
-    fn restoring_an_archive_being_deleted_finishes_the_deletion_and_refuses() -> Result<()> {
+    fn restoring_an_archive_being_deleted_finishes_the_deletion_and_rebuilds() -> Result<()> {
         let f = Fixture::new()?;
         let p = &f.project;
         let r = f.expired_at_base("old")?;
@@ -4300,8 +4473,8 @@ pub(in crate::workspace) mod tests {
         };
         let archive = old.archive.clone().context("missing archive")?;
         journal_discard(p, &mut old, Status::Dropped)?;
-        let error = restore(p, &r.name, &r.lease).unwrap_err();
-        assert_eq!(code(&error), "restore_unavailable");
+        let rebuilt = restore(p, &r.name, &r.lease)?.rebuilt;
+        assert!(rebuilt.is_some());
         assert!(!r.path.exists() && !archive.exists());
         assert!(aside(p, &r)?.join(".git").is_dir());
         let done = load_retired(p, &r.name, &r.lease)?;
@@ -4309,10 +4482,9 @@ pub(in crate::workspace) mod tests {
             (done.status, done.archive, done.transition, done.head),
             (Status::Dropped, None, None, Some(head))
         );
-        // A second attempt refuses the same way and changes nothing.
+        // A second attempt names the same rebuild and changes nothing.
         let record = fs::read(record_file(p, &r)?)?;
-        let error = restore(p, &r.name, &r.lease).unwrap_err();
-        assert_eq!(code(&error), "restore_unavailable");
+        assert_eq!(restore(p, &r.name, &r.lease)?.rebuilt, rebuilt);
         assert_eq!(fs::read(record_file(p, &r)?)?, record);
         Ok(())
     }

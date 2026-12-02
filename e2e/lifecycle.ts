@@ -243,6 +243,79 @@ export const cases: Scenario[] = [
     },
   },
   {
+    name: 'restore rebuilds a merged graft at its merged commit and runs post-add hooks',
+    run(ctx) {
+      writeFileSync(join(ctx.repo, '.gitignore'), 'ignored/\nnode_modules/\ntarget/\n.venv/\n.env\n');
+      const script = join(ctx.root, 'post-add.cjs');
+      writeFileSync(script, "const fs=require('node:fs'); fs.mkdirSync('ignored',{recursive:true}); fs.appendFileSync('ignored/post-add','ran\\n');");
+      writeFileSync(join(ctx.repo, '.graftconfig'), JSON.stringify({ hooks: { setup: { event: 'post-add', argv: [process.execPath, script] } } }));
+      commit(ctx, ctx.repo, 'configure grafts');
+      ctx.cli(['hook', 'trust']);
+      writeFileSync(join(ctx.repo, '.env'), 'SECRET=1\n');
+      const w = ctx.spawn('rebuilt', ['--include', '.env']);
+      assert.equal(readFileSync(join(w.path, 'ignored', 'post-add'), 'utf8'), 'ran\n');
+      writeFileSync(join(w.path, 'feature.txt'), 'f\n');
+      commit(ctx, w.path, 'feature');
+      const merged = ctx.cli(['merge', 'rebuilt', '--lease', w.lease]);
+      assert.equal(merged.archived, false);
+      assert.equal(existsSync(w.path), false);
+      const entry = array(ctx.cli(['list']).recoverable).map(object).find((item) => item.name === 'rebuilt');
+      assert.equal(entry?.restore, 'rebuild');
+      // Undo needs only the record, so it works before the graft is rebuilt.
+      ctx.cli(['merge', 'rebuilt', '--undo', '--lease', w.lease]);
+      assert.equal(existsSync(join(ctx.repo, 'feature.txt')), false);
+
+      const restored = ctx.cli(['restore', 'rebuilt', '--lease', w.lease]);
+      assert(typeof restored.lease === 'string' && typeof restored.path === 'string');
+      assert.notEqual(restored.lease, w.lease);
+      assert.equal(restored.path, w.path);
+      assert.equal(ctx.git(['rev-parse', 'HEAD'], restored.path), merged.graft_tip);
+      assert.equal(ctx.git(['branch', '--show-current'], restored.path), 'graft/rebuilt');
+      assert.equal(ctx.git(['status', '--porcelain'], restored.path), '');
+      assert.equal(readFileSync(join(restored.path, 'feature.txt'), 'utf8'), 'f\n');
+      assert.equal(readFileSync(join(restored.path, '.env'), 'utf8'), 'SECRET=1\n');
+      assert.equal(readFileSync(join(restored.path, 'ignored', 'post-add'), 'utf8'), 'ran\n');
+      const hooks = array(restored.hooks).map(object);
+      assert.deepEqual(hooks.map((hook) => [hook.event, hook.status]), [['post-add', 'ok']]);
+
+      // A retry returns the same graft without running its hooks again.
+      const again = ctx.cli(['restore', 'rebuilt', '--lease', w.lease]);
+      assert.equal(again.lease, restored.lease);
+      assert.equal(again.hooks, undefined);
+      assert.equal(readFileSync(join(restored.path, 'ignored', 'post-add'), 'utf8'), 'ran\n');
+    },
+  },
+  {
+    name: 'restore refuses when the deleted graft\'s commit is gone',
+    run(ctx) {
+      const before = ctx.git(['rev-parse', 'main']);
+      const w = ctx.spawn('lost');
+      writeFileSync(join(w.path, 'feature.txt'), 'f\n');
+      commit(ctx, w.path, 'feature');
+      const head = ctx.git(['rev-parse', 'HEAD'], w.path);
+      // Merged by Git, not by Graft, so plain remove deletes the graft.
+      ctx.git(['fetch', '-q', w.path, 'HEAD']);
+      ctx.git(['merge', '-q', '--ff-only', 'FETCH_HEAD']);
+      assert.equal(drop(ctx, 'lost', w.lease).archived, false);
+      ctx.cli(['prune', '--apply']);
+      ctx.git(['reset', '-q', '--hard', before]);
+      for (const file of ['FETCH_HEAD', 'ORIG_HEAD']) rmSync(join(ctx.repo, '.git', file), { force: true });
+      ctx.git(['reflog', 'expire', '--expire=now', '--all']);
+      ctx.git(['gc', '-q', '--prune=now']);
+      assert.notEqual(ctx.command('git', ['cat-file', '-e', `${head}^{commit}`]).status, 0);
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const refused = ctx.fail(['restore', 'lost', '--lease', w.lease]);
+        assert.equal(refused.code, 'restore_unavailable');
+        assert.equal(object(refused.details).head, head);
+        assert.match(String(refused.message), /no longer in the primary/);
+      }
+      const entry = array(ctx.cli(['list']).recoverable).map(object).find((item) => item.name === 'lost');
+      assert.equal(entry?.restore, 'rebuild');
+      assert.equal(existsSync(w.path), false);
+    },
+  },
+  {
     name: 'cache purge requires apply, preserves unknown data and validates layers',
     run(ctx) {
       writeFileSync(join(ctx.repo, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0' }));

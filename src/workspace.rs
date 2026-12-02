@@ -392,6 +392,41 @@ fn history_of(request: &Value) -> api::History {
         .unwrap_or_else(|| recorded_history(request))
 }
 
+/// The `add` request that builds the deleted graft `r` again: the options
+/// it was added with, at the commit it was deleted at, under the request ID
+/// its restore recorded, so a retry returns the same graft. The rebuilt
+/// graft starts unlocked.
+fn rebuild_request(r: &Record) -> Result<Spawn> {
+    let mut request = r.request.clone();
+    let fields = request
+        .as_object_mut()
+        .context("the graft's add request was not recorded")?;
+    // The history the graft was built with is passed explicitly instead.
+    fields.remove("project_local_history");
+    fields.remove("project_history");
+    let mut args: Spawn =
+        serde_json::from_value(request).context("read the graft's recorded add request")?;
+    args.history = Some(history_of(&r.request));
+    args.request_id = Some(
+        r.rebuilt
+            .clone()
+            .context("restore named no rebuild request")?,
+    );
+    if let Some(base) = registry::rebuild_base(r) {
+        // An orphan branch with commits is rebuilt as an ordinary branch.
+        args.base = base.to_owned();
+        args.orphan = None;
+    }
+    let generated = format!("graft/{}", r.name);
+    args.branch = r
+        .branch
+        .clone()
+        .filter(|branch| args.orphan.is_none() && *branch != generated);
+    args.lock = false;
+    args.reason = None;
+    Ok(args)
+}
+
 /// The reply for a finished graft, with its lease.
 fn with_leftovers(p: &Project, r: &Record) -> Result<Value> {
     with_attempts(p, r, with_lease(r))
@@ -1215,11 +1250,23 @@ pub(crate) fn run_found(
         Command::Restore(a) => {
             // Read first, so a configuration Graft cannot read refuses the
             // restore instead of reopening a graft whose hooks never ran.
-            let mut hooks = hook::Runner::new(hooks, &lock, builds);
-            let post_restore = hooks.hooks(p, hook::Event::PostRestore)?;
             let config = Config::read(&p.repo)?;
             let untrusted = hook::trust::untrusted_remotes(p, &config)?;
-            let (r, reopened) = registry::restore_locked(p, &a.name, &a.lease)?;
+            let reopen = registry::restore_locked(p, &a.name, &a.lease, || {
+                hook::trust::require(p, &config, hook::Event::PostRestore, hooks)
+            })?;
+            let (r, reopened) = match reopen {
+                registry::Reopen::Archive(r, reopened) => (r, reopened),
+                // A deleted graft is added again, at the commit it was
+                // deleted at, and runs the post-add hooks as an add does.
+                registry::Reopen::Rebuild(r) => {
+                    let builds = builds.context("restoring a graft requires the build lock")?;
+                    let args = rebuild_request(&r)?;
+                    return spawn(p, &p.repo, args, &lock, builds, hooks, pushing);
+                }
+            };
+            let post_restore = config.hooks_for(hook::Event::PostRestore);
+            let mut hooks = hook::Runner::new(hooks, &lock, builds);
             let mut reply = with_leftovers(p, &r)?;
             // An archive made before the configuration named remotes gets them now.
             if reopened.is_some() && r.status == Status::Active {
