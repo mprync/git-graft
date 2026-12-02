@@ -657,6 +657,7 @@ fn archived_path(p: &Project, name: &str, lease: &str, reply: &Value) -> Option<
         .map(|r| r.path)
 }
 
+/// Retire the graft `name` as `status`, archiving every file it has.
 fn retire(p: &Project, name: &str, lease: &str, status: Status) -> Result<Value> {
     receipt(
         p,
@@ -845,7 +846,7 @@ fn drop_workspace(
     }
     let mut r = registry::authenticate(p, &opts.name, &opts.lease)?;
     if r.retiring_to() == Some(Status::Landed) && opts.discard {
-        return retire(p, &r.name, &r.lease, Status::Landed);
+        return retire_lean(p, &r, Status::Landed, None);
     }
     if r.retiring_to().is_none() {
         if opts.discard && r.placing() {
@@ -875,17 +876,7 @@ fn drop_workspace(
                     .then(|| git::oid(&r.path, "HEAD"))
                     .transpose()?
                     .filter(|head| *head != plan.tip);
-                return receipt(
-                    p,
-                    &registry::retire(
-                        p,
-                        &r.name,
-                        &r.lease,
-                        Status::Landed,
-                        head.as_deref(),
-                        registry::Keep::Archive,
-                    )?,
-                );
+                return retire_lean(p, &r, Status::Landed, head.as_deref());
             }
             crate::landing::require_no_pending_checkout(&p.repo, plan)?;
             r.plan = None;
@@ -900,7 +891,13 @@ fn drop_workspace(
             registry::require_merged(&r, &p.repo)?;
         }
     }
-    retire(p, &r.name, &r.lease, Status::Dropped)
+    // Graft cannot tell a partial checkout's files apart, so a graft whose
+    // creation never finished is archived whole.
+    if r.status == Status::Active && !r.placing() {
+        retire_lean(p, &r, Status::Dropped, None)
+    } else {
+        retire(p, &r.name, &r.lease, Status::Dropped)
+    }
 }
 
 /// Add `damaged_records` when a record file cannot be used, so the person

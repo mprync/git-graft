@@ -21,6 +21,13 @@ function array(value: unknown): unknown[] {
 function drop(ctx: Context, name: string, lease: string, ...args: string[]): Record<string, unknown> {
   return ctx.cli(['remove', name, '--lease', lease, ...args]);
 }
+/** Archive a graft by giving it work found nowhere else, then remove --discard. */
+function archive(ctx: Context, name: string, w: { path: string; lease: string }): Record<string, unknown> {
+  writeFileSync(join(w.path, 'notes'), 'unique notes\n');
+  const receipt = drop(ctx, name, w.lease, '--discard');
+  assert.equal(receipt.archived, true);
+  return receipt;
+}
 function commit(ctx: Context, cwd: string, message: string): void {
   ctx.git(['add', '-A'], cwd);
   ctx.git(['commit', '-m', message], cwd);
@@ -480,6 +487,8 @@ export const cases: Scenario[] = [
           ? (await mcpTool(ctx, 'graft_remove', { name, lease: w.lease, discard: true })).content
           : drop(ctx, name, w.lease, '--discard');
         assert.equal(receipt.action, 'remove');
+        assert.equal(receipt.archived, true, `remove --discard deleted the ${name} graft`);
+        assert.equal(receipt.recovery_lease, w.lease);
         assert.equal(existsSync(w.path), false);
         const restored = ctx.cli(['restore', name, '--lease', w.lease]);
         assert.equal(work(ctx, String(restored.path)), before, `the archive lost work of ${name}`);
@@ -516,11 +525,81 @@ export const cases: Scenario[] = [
       assert.deepEqual(tool.content.details, expected);
       assert.equal(work(ctx, w.path), before, 'a refused remove changed the graft');
       assert.equal(readFileSync(join(w.path, 'build', 'out.txt'), 'utf8'), 'ignored output\n');
-      assert.equal(drop(ctx, 'edited', w.lease, '--discard').action, 'remove');
+      const receipt = drop(ctx, 'edited', w.lease, '--discard');
+      assert.equal(receipt.action, 'remove');
+      assert.equal(receipt.archived, true);
       const restored = String(ctx.cli(['restore', 'edited', '--lease', w.lease]).path);
       assert.equal(readFileSync(join(restored, 'tracked.txt'), 'utf8'), 'uncommitted edit\n');
       assert.equal(readFileSync(join(restored, 'notes.txt'), 'utf8'), 'untracked notes\n');
-      assert.equal(readFileSync(join(restored, 'build', 'out.txt'), 'utf8'), 'ignored output\n');
+      // Build output exists elsewhere, so the archive does not keep it.
+      assert.equal(existsSync(join(restored, 'build')), false);
+    },
+  },
+  {
+    name: 'remove deletes a merged graft even with ignored files',
+    run(ctx) {
+      const w = ctx.spawn('built');
+      mkdirSync(join(w.path, 'ignored'));
+      writeFileSync(join(w.path, 'ignored', 'x'), 'build output\n');
+      const receipt = drop(ctx, 'built', w.lease);
+      assert.equal(receipt.action, 'remove');
+      assert.equal(receipt.removed, true);
+      assert.equal(receipt.archived, false);
+      assert.equal(receipt.recovery_lease, w.lease);
+      assert.equal(existsSync(w.path), false);
+      assert.deepEqual(drop(ctx, 'built', w.lease), receipt);
+      assert.equal(array(ctx.cli(['list']).workspaces).length, 0);
+    },
+  },
+  {
+    name: 'remove --discard archives only when unique work remains',
+    run(ctx) {
+      const kept = ctx.spawn('noted');
+      writeFileSync(join(kept.path, 'notes'), 'unique notes\n');
+      mkdirSync(join(kept.path, 'ignored'));
+      writeFileSync(join(kept.path, 'ignored', 'x'), 'build output\n');
+      const archived = drop(ctx, 'noted', kept.lease, '--discard');
+      assert.equal(archived.archived, true);
+      assert.equal(archived.recovery_lease, kept.lease);
+      assert.equal(existsSync(kept.path), false);
+      const entry = array(ctx.cli(['list']).recoverable).map(object).find((item) => item.name === 'noted');
+      assert(entry && typeof entry.archive_path === 'string');
+      assert.equal(readFileSync(join(entry.archive_path, 'notes'), 'utf8'), 'unique notes\n');
+      assert.equal(existsSync(join(entry.archive_path, 'ignored')), false);
+      assert.equal(drop(ctx, 'noted', kept.lease, '--discard').archived, true);
+
+      const built = ctx.spawn('built');
+      mkdirSync(join(built.path, 'ignored'));
+      writeFileSync(join(built.path, 'ignored', 'x'), 'build output\n');
+      const deleted = drop(ctx, 'built', built.lease, '--discard');
+      assert.equal(deleted.action, 'remove');
+      assert.equal(deleted.archived, false);
+      assert.equal(deleted.recovery_lease, built.lease);
+      assert.equal(existsSync(built.path), false);
+      assert.deepEqual(drop(ctx, 'built', built.lease, '--discard'), deleted);
+    },
+  },
+  {
+    name: 'plain remove still refuses an edited include copy',
+    run(ctx) {
+      writeFileSync(join(ctx.repo, '.gitignore'), 'ignored/\nnode_modules/\ntarget/\n.venv/\n.env\n');
+      commit(ctx, ctx.repo, 'ignore .env');
+      writeFileSync(join(ctx.repo, '.env'), 'SECRET=1\n');
+      const w = ctx.spawn('configured', ['--include', '.env']);
+      writeFileSync(join(w.path, '.env'), 'SECRET=2\n');
+      const refused = ctx.fail(['remove', 'configured', '--lease', w.lease]);
+      assert.equal(refused.code, 'local_changes', String(refused.message));
+      assert.deepEqual(refused.details, {
+        paths: [{ path: '.env', status: 'included' }],
+        count: 1,
+        discard_archives: true,
+      });
+      assert.equal(readFileSync(join(w.path, '.env'), 'utf8'), 'SECRET=2\n');
+      const archived = drop(ctx, 'configured', w.lease, '--discard');
+      assert.equal(archived.archived, true);
+      const entry = array(ctx.cli(['list']).recoverable).map(object).find((item) => item.name === 'configured');
+      assert(entry && typeof entry.archive_path === 'string');
+      assert.equal(readFileSync(join(entry.archive_path, '.env'), 'utf8'), 'SECRET=2\n');
     },
   },
   {
@@ -528,7 +607,7 @@ export const cases: Scenario[] = [
     run(ctx) {
       const kept = ctx.spawn('kept');
       const gone = ctx.spawn('gone');
-      const archived = ctx.cli(['remove', 'gone', '--lease', gone.lease]);
+      const archived = archive(ctx, 'gone', gone);
       const recovery = String(archived.recovery_lease);
       const archives = join(ctx.root, 'project.graft', '.retired');
       const ids = () => (existsSync(archives) ? readdirSync(archives) : []).filter(name => /^[0-9a-f-]{36}$/.test(name));
@@ -566,7 +645,7 @@ export const cases: Scenario[] = [
     name: 'prune --apply --purge-archives deletes the archives its preview names, not those it archives',
     run(ctx) {
       const gone = ctx.spawn('gone');
-      ctx.cli(['remove', 'gone', '--lease', gone.lease]);
+      archive(ctx, 'gone', gone);
       const idle = ctx.spawn('idle');
       expire(ctx, idle.result.id);
       const preview = objectResult(ctx.cli(['prune', '--purge-archives', '0']).archives);
@@ -586,7 +665,7 @@ export const cases: Scenario[] = [
     name: 'prune --purge-archives refuses an archive directory that is a link',
     run(ctx) {
       const gone = ctx.spawn('gone');
-      ctx.cli(['remove', 'gone', '--lease', gone.lease]);
+      archive(ctx, 'gone', gone);
       const archives = join(ctx.root, 'project.graft', '.retired');
       const moved = join(ctx.root, 'moved-archives');
       const data = join(ctx.root, 'elsewhere', '.purging-data');
@@ -613,7 +692,7 @@ export const cases: Scenario[] = [
     name: 'prune --apply reports what it archived when the purge of archives fails',
     run(ctx) {
       const gone = ctx.spawn('gone');
-      ctx.cli(['remove', 'gone', '--lease', gone.lease]);
+      archive(ctx, 'gone', gone);
       const archives = join(ctx.root, 'project.graft', '.retired');
       // A plain file under the name a purge sets aside is no archive: the
       // purge leaves it and goes on.
@@ -647,7 +726,7 @@ export const cases: Scenario[] = [
     name: 'prune --purge-archives finishes an interrupted purge whatever the age given',
     run(ctx) {
       const gone = ctx.spawn('gone');
-      ctx.cli(['remove', 'gone', '--lease', gone.lease]);
+      archive(ctx, 'gone', gone);
       // A purge stopped after it set the archive aside, before it removed
       // the record: the graft is still listed but cannot be restored.
       const archives = join(ctx.root, 'project.graft', '.retired');
