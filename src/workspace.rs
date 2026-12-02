@@ -397,15 +397,8 @@ fn history_of(request: &Value) -> api::History {
 /// its restore recorded, so a retry returns the same graft. The rebuilt
 /// graft starts unlocked.
 fn rebuild_request(r: &Record) -> Result<Spawn> {
-    let mut request = r.request.clone();
-    let fields = request
-        .as_object_mut()
-        .context("the graft's add request was not recorded")?;
     // The history the graft was built with is passed explicitly instead.
-    fields.remove("project_local_history");
-    fields.remove("project_history");
-    let mut args: Spawn =
-        serde_json::from_value(request).context("read the graft's recorded add request")?;
+    let mut args = registry::recorded_request(r)?;
     args.history = Some(history_of(&r.request));
     args.request_id = Some(
         r.rebuilt
@@ -1262,6 +1255,17 @@ pub(crate) fn run_found(
                 registry::Reopen::Rebuild(r) => {
                     let builds = builds.context("restoring a graft requires the build lock")?;
                     let args = rebuild_request(&r)?;
+                    // A merged graft's tip that the primary lacks, after a
+                    // squash merge or an undo, is copied from the private
+                    // merge store, held against Git's GC until the graft is built.
+                    let _held = match (&r.plan, registry::rebuild_base(&r)) {
+                        (Some(plan), Some(base))
+                            if r.status == Status::Landed && !registry::in_primary(p, base)? =>
+                        {
+                            land::import_tip(p, plan)?
+                        }
+                        _ => Vec::new(),
+                    };
                     return spawn(p, &p.repo, args, &lock, builds, hooks, pushing);
                 }
             };

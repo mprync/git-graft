@@ -222,6 +222,18 @@ fn store_for_plan(p: &Project, plan: &Plan) -> Result<PathBuf> {
     Ok(store)
 }
 
+/// Whether the merge `plan`'s graft tip is still pinned in its private store.
+pub(super) fn has_tip(p: &Project, plan: &Plan) -> bool {
+    store_for_plan(p, plan).is_ok()
+}
+
+/// Copy the merge `plan`'s graft tip from its private store into the
+/// primary's objects, without a ref, so a deleted graft can be rebuilt at
+/// it. The returned locks hold the copied packs against Git's GC.
+pub(super) fn import_tip(p: &Project, plan: &Plan) -> Result<Vec<objects::PackLock>> {
+    objects::transfer_result(&p.repo, &store_for_plan(p, plan)?, &plan.tip)
+}
+
 /// Plan and durably pin both inputs and the result inside the owned bare store.
 pub(crate) fn prepare(
     p: &Project,

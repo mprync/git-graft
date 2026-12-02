@@ -264,6 +264,24 @@ export const cases: Scenario[] = [
       // Undo needs only the record, so it works before the graft is rebuilt.
       ctx.cli(['merge', 'rebuilt', '--undo', '--lease', w.lease]);
       assert.equal(existsSync(join(ctx.repo, 'feature.txt')), false);
+      // Undo appends a commit that reverses the merge. Once the branch is
+      // reset past the merge, the merged tip leaves the primary; the private
+      // merge store keeps it.
+      ctx.git(['reset', '-q', '--hard', String(merged.previous)]);
+      for (const file of ['FETCH_HEAD', 'ORIG_HEAD']) rmSync(join(ctx.repo, '.git', file), { force: true });
+      ctx.git(['reflog', 'expire', '--expire=now', '--all']);
+      ctx.git(['gc', '-q', '--prune=now']);
+      assert.notEqual(ctx.command('git', ['cat-file', '-e', `${String(merged.graft_tip)}^{commit}`]).status, 0);
+
+      // A rebuild that fails, here on a hook that needs trust, can be retried.
+      writeFileSync(join(ctx.repo, '.graftconfig'), JSON.stringify({ hooks: { setup: { event: 'post-add', argv: [process.execPath, script, 'changed'] } } }));
+      assert.equal(ctx.fail(['restore', 'rebuilt', '--lease', w.lease]).code, 'hooks_untrusted');
+      const retry = array(ctx.cli(['list']).recoverable).map(object).find((item) => item.name === 'rebuilt');
+      assert.deepEqual([retry?.available, retry?.restore], [true, 'rebuild']);
+      const stale = ctx.fail(['remove', 'rebuilt', '--lease', w.lease]);
+      assert.equal(stale.code, 'graft_archived');
+      assert.match(String(stale.message), /to rebuild it from its last commit/);
+      ctx.cli(['hook', 'trust']);
 
       const restored = ctx.cli(['restore', 'rebuilt', '--lease', w.lease]);
       assert(typeof restored.lease === 'string' && typeof restored.path === 'string');
@@ -283,6 +301,27 @@ export const cases: Scenario[] = [
       assert.equal(again.lease, restored.lease);
       assert.equal(again.hooks, undefined);
       assert.equal(readFileSync(join(restored.path, 'ignored', 'post-add'), 'utf8'), 'ran\n');
+      // The primary gains no refs from the rebuild.
+      assert.equal(ctx.git(['for-each-ref', '--format=%(refname)', 'refs/graft']), '');
+      const done = array(ctx.cli(['list']).recoverable).map(object).find((item) => item.name === 'rebuilt' && item.phase === 'landed');
+      assert.deepEqual([done?.available, done?.restore], [false, undefined]);
+    },
+  },
+  {
+    name: 'restore rebuilds a squash-merged graft from the merge store',
+    run(ctx) {
+      const w = ctx.spawn('squash-rebuilt');
+      writeFileSync(join(w.path, 'feature.txt'), 'one\n');
+      commit(ctx, w.path, 'first');
+      writeFileSync(join(w.path, 'feature.txt'), 'two\n');
+      commit(ctx, w.path, 'second');
+      const merged = ctx.cli(['merge', 'squash-rebuilt', '--lease', w.lease, '--squash']);
+      assert.equal(merged.archived, false);
+      const restored = ctx.cli(['restore', 'squash-rebuilt', '--lease', w.lease]);
+      assert(typeof restored.path === 'string');
+      assert.equal(ctx.git(['rev-parse', 'HEAD'], restored.path), merged.graft_tip);
+      assert.equal(ctx.git(['rev-list', '--count', 'HEAD'], restored.path), '3');
+      assert.equal(ctx.git(['for-each-ref', '--format=%(refname)', 'refs/graft']), '');
     },
   },
   {
