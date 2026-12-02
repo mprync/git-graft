@@ -43,6 +43,8 @@ const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_NAME_BYTES: usize = 64;
 /// How many days a retired graft is kept when no file sets `recovery_days`.
 pub(crate) const DEFAULT_RECOVERY_DAYS: u64 = 7;
+/// The fewest days a retired graft is kept, whatever the files set.
+const MIN_RECOVERY_DAYS: u64 = 1;
 const MAX_RECOVERY_DAYS: u64 = 3650;
 /// Whether Graft checks who owns a configuration file above the checkout.
 /// Where it does not, on Windows, a hook from such a file needs trust whether
@@ -249,10 +251,13 @@ impl Config {
         self
     }
 
-    /// How many days a retired graft is kept before cleanup may delete it;
-    /// 0 lets the next cleanup do so.
+    /// How many days a retired graft is kept before cleanup may delete it,
+    /// at least one: a committed file that sets 0 must not let the next
+    /// cleanup expire archives of unmerged work at once.
     pub(crate) fn recovery_days(&self) -> u64 {
-        self.recovery.unwrap_or(DEFAULT_RECOVERY_DAYS)
+        self.recovery
+            .unwrap_or(DEFAULT_RECOVERY_DAYS)
+            .max(MIN_RECOVERY_DAYS)
     }
 
     /// The hooks for `event`, in the order they run.
@@ -1278,8 +1283,23 @@ mod tests {
         assert_eq!(Config::read(tmp.path()).unwrap().recovery_days(), 7);
         write(tmp.path(), SHARED, r#"{"recovery_days": 30}"#);
         assert_eq!(Config::read(tmp.path()).unwrap().recovery_days(), 30);
-        write(tmp.path(), LOCAL, r#"{"recovery_days": 0}"#);
-        assert_eq!(Config::read(tmp.path()).unwrap().recovery_days(), 0);
+        write(tmp.path(), LOCAL, r#"{"recovery_days": 2}"#);
+        assert_eq!(Config::read(tmp.path()).unwrap().recovery_days(), 2);
+    }
+
+    #[test]
+    fn recovery_days_below_one_keep_retired_grafts_a_day() {
+        // A merged commit that sets 0 must not let the next cleanup expire
+        // archives of unmerged work at once, from either file.
+        for name in [SHARED, LOCAL] {
+            let tmp = primary();
+            write(tmp.path(), name, r#"{"recovery_days": 0}"#);
+            assert_eq!(
+                Config::read(tmp.path()).unwrap().recovery_days(),
+                1,
+                "{name}"
+            );
+        }
     }
 
     #[test]

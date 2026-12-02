@@ -17,7 +17,7 @@ Two JSON files at the root of the primary checkout configure Graft for a project
 - `turns`, at the top level only: the [shared resources](#share-a-resource-between-repositories) whose turns every repository the file configures shares.
 - `remotes`: names of the primary's remotes that every new graft gets, such as `["origin"]`. See [remotes in a graft](#remotes-in-a-graft).
 - `links`, at the top level only: shared resources for which Graft keeps a link per repository to the turn holder's graft of it. See [links to the holder's grafts](#links-to-the-holders-grafts).
-- `recovery_days`: how many days a retired graft can still be restored, a whole number from 0 to 3650. The default is 7. The local file's value wins. With 0, the next cleanup expires every retired graft. See [expiry](#expiry).
+- `recovery_days`: how many days a retired graft can still be restored, a whole number from 0 to 3650. The default is 7. The local file's value wins. A value below 1 counts as 1, so a retired graft is always kept for at least a day. See [expiry](#expiry).
 
 ```json
 {

@@ -938,16 +938,21 @@ export const cases: Scenario[] = [
     },
   },
   {
-    name: 'prune expires retired grafts after recovery_days',
+    name: 'prune expires retired grafts after recovery_days, at least a day',
     run(ctx) {
       writeFileSync(join(ctx.repo, '.graftconfig'), JSON.stringify({ recovery_days: 0 }));
-      commit(ctx, ctx.repo, 'expire retired grafts at once');
+      commit(ctx, ctx.repo, 'expire retired grafts as soon as allowed');
       const w = ctx.spawn('merged');
       writeFileSync(join(w.path, 'feature.txt'), 'f\n');
       commit(ctx, w.path, 'feature');
       ctx.cli(['merge', 'merged', '--lease', w.lease]);
+      // 0 counts as one day, so a graft retired just now is kept.
+      const fresh = objectResult(ctx.cli(['prune']).archives);
+      assert.deepEqual([fresh.requested, fresh.older_than_days, fresh.purged], [false, 1, []]);
+      const file = join(ctx.repo, '.git', 'graft', 'workspaces', 'records', `${String(w.result.id)}.json`);
+      const record = object(parseExact(readFileSync(file, 'utf8')));
+      writeFileSync(file, JSON.stringify({ ...record, archived: Math.floor(Date.now() / 1000) - 25 * 60 * 60 }));
       const preview = objectResult(ctx.cli(['prune']).archives);
-      assert.deepEqual([preview.requested, preview.older_than_days], [false, 0]);
       assert.deepEqual(array(preview.purged).map(object).map(item => item.name), ['merged']);
       const applied = ctx.cli(['prune', '--apply']);
       const archives = objectResult(applied.archives);
