@@ -653,7 +653,10 @@ fn archived_path(p: &Project, name: &str, lease: &str, reply: &Value) -> Option<
 }
 
 fn retire(p: &Project, name: &str, lease: &str, status: Status) -> Result<Value> {
-    receipt(p, &registry::retire(p, name, lease, status, None)?)
+    receipt(
+        p,
+        &registry::retire(p, name, lease, status, None, registry::Keep::Archive)?,
+    )
 }
 
 fn destination_contains(p: &Project, plan: &crate::landing::Plan) -> Result<bool> {
@@ -840,7 +843,14 @@ fn drop_workspace(
                     .filter(|head| *head != plan.tip);
                 return receipt(
                     p,
-                    &registry::retire(p, &r.name, &r.lease, Status::Landed, head.as_deref())?,
+                    &registry::retire(
+                        p,
+                        &r.name,
+                        &r.lease,
+                        Status::Landed,
+                        head.as_deref(),
+                        registry::Keep::Archive,
+                    )?,
                 );
             }
             crate::landing::require_no_pending_checkout(&p.repo, plan)?;
