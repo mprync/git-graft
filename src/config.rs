@@ -1,8 +1,9 @@
 //! The project's Graft configuration, read from two JSON files:
 //! `.graftconfig`, which a project commits and shares, and
 //! `.graftconfig.local`, the person's own. Each may set the `include`
-//! patterns a new graft copies by default and the `hooks` that run when a
-//! graft is added, about to be archived or restored.
+//! patterns a new graft copies by default, the `hooks` that run when a
+//! graft is added, about to be archived or restored, and the `recovery_days`
+//! a retired graft is kept for.
 //!
 //! The files are read from the root of the primary checkout. When neither is
 //! there, they are read from the nearest directory above it that holds
@@ -40,6 +41,11 @@ pub(crate) const SHARED: &str = ".graftconfig";
 pub(crate) const LOCAL: &str = ".graftconfig.local";
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_NAME_BYTES: usize = 64;
+/// How many days a retired graft is kept when no file sets `recovery_days`.
+pub(crate) const DEFAULT_RECOVERY_DAYS: u64 = 7;
+/// The fewest days a retired graft is kept, whatever the files set.
+const MIN_RECOVERY_DAYS: u64 = 1;
+const MAX_RECOVERY_DAYS: u64 = 3650;
 /// Whether Graft checks who owns a configuration file above the checkout.
 /// Where it does not, on Windows, a hook from such a file needs trust whether
 /// Git tracks the file or not.
@@ -125,6 +131,9 @@ pub(crate) struct Config {
     /// The files whose `include` lists supplied a pattern, named as
     /// [`Hook::file`] names them.
     pub include_files: Vec<String>,
+    /// The `recovery_days` the files set; [`Config::recovery_days`] applies
+    /// the default.
+    pub recovery: Option<u64>,
     /// Every hook, in the order they run.
     pub hooks: Vec<Hook>,
     /// Every hook as each file defines it, before the local file overrides
@@ -240,6 +249,15 @@ impl Config {
         self.dir = Some(dir.to_owned());
         self.above = above;
         self
+    }
+
+    /// How many days a retired graft is kept before cleanup may delete it,
+    /// at least one: a committed file that sets 0 must not let the next
+    /// cleanup expire archives of unmerged work at once.
+    pub(crate) fn recovery_days(&self) -> u64 {
+        self.recovery
+            .unwrap_or(DEFAULT_RECOVERY_DAYS)
+            .max(MIN_RECOVERY_DAYS)
     }
 
     /// The hooks for `event`, in the order they run.
@@ -439,10 +457,13 @@ struct Part {
     include: Option<Vec<String>>,
     hooks: Option<Named>,
     remotes: Option<Vec<String>>,
+    /// As written, so that [`check_part`] refuses a bad value by name.
+    recovery_days: Option<Value>,
 }
 
 /// A part read straight from the file, so the hooks keep their order: only
-/// an object, with no key but `include` and `hooks`, each at most once.
+/// an object, with no key but `include`, `hooks`, `remotes` and
+/// `recovery_days`, each at most once.
 impl<'de> Deserialize<'de> for Part {
     fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Fields;
@@ -464,13 +485,17 @@ impl<'de> Deserialize<'de> for Part {
                         "remotes" if part.remotes.is_some() => {
                             return Err(de::Error::duplicate_field("remotes"));
                         }
+                        "recovery_days" if part.recovery_days.is_some() => {
+                            return Err(de::Error::duplicate_field("recovery_days"));
+                        }
                         "include" => part.include = Some(map.next_value()?),
                         "hooks" => part.hooks = Some(map.next_value()?),
                         "remotes" => part.remotes = Some(map.next_value()?),
+                        "recovery_days" => part.recovery_days = Some(map.next_value()?),
                         other => {
                             return Err(de::Error::unknown_field(
                                 other,
-                                &["include", "hooks", "remotes"],
+                                &["include", "hooks", "remotes", "recovery_days"],
                             ));
                         }
                     }
@@ -518,6 +543,8 @@ impl<'de> Deserialize<'de> for File {
             remotes: Option<Vec<String>>,
             #[serde(default)]
             links: Option<Vec<String>>,
+            #[serde(default)]
+            recovery_days: Option<Value>,
         }
         let written = Written::deserialize(deserializer)?;
         Ok(File {
@@ -525,6 +552,7 @@ impl<'de> Deserialize<'de> for File {
                 include: written.include,
                 hooks: written.hooks,
                 remotes: written.remotes,
+                recovery_days: written.recovery_days,
             },
             repositories: written.repositories.map(|r| r.0).unwrap_or_default(),
             turns: written.turns.unwrap_or_default(),
@@ -878,6 +906,12 @@ fn check_part(part: &Part, name: &'static str, below: Option<(&str, &Path)>) -> 
     if let Some(patterns) = &part.include {
         crate::include::validate(patterns)?;
     }
+    if let Some(days) = &part.recovery_days {
+        anyhow::ensure!(
+            days.as_u64().is_some_and(|days| days <= MAX_RECOVERY_DAYS),
+            "recovery_days must be a whole number of days from 0 to {MAX_RECOVERY_DAYS}"
+        );
+    }
     for remote in part.remotes.iter().flatten() {
         let bare = remote.strip_prefix('!').unwrap_or(remote);
         anyhow::ensure!(
@@ -1104,6 +1138,11 @@ fn merge(shared: Option<Part>, local: Option<Part>, names: &Names<'_>) -> Result
     let mut config = Config::default();
     let shared = shared.unwrap_or_default();
     let local = local.unwrap_or_default();
+    config.recovery = local
+        .recovery_days
+        .or(shared.recovery_days)
+        .as_ref()
+        .and_then(Value::as_u64);
     // Remotes are joined like include patterns; a local `!name` removes one.
     for (remotes, file, local) in [
         (&shared.remotes, &names.shared, false),
@@ -1236,6 +1275,48 @@ mod tests {
                 ..Config::default()
             }
         );
+    }
+
+    #[test]
+    fn recovery_days_default_to_seven_and_the_local_file_wins() {
+        let tmp = primary();
+        assert_eq!(Config::read(tmp.path()).unwrap().recovery_days(), 7);
+        write(tmp.path(), SHARED, r#"{"recovery_days": 30}"#);
+        assert_eq!(Config::read(tmp.path()).unwrap().recovery_days(), 30);
+        write(tmp.path(), LOCAL, r#"{"recovery_days": 2}"#);
+        assert_eq!(Config::read(tmp.path()).unwrap().recovery_days(), 2);
+    }
+
+    #[test]
+    fn recovery_days_below_one_keep_retired_grafts_a_day() {
+        // A merged commit that sets 0 must not let the next cleanup expire
+        // archives of unmerged work at once, from either file.
+        for name in [SHARED, LOCAL] {
+            let tmp = primary();
+            write(tmp.path(), name, r#"{"recovery_days": 0}"#);
+            assert_eq!(
+                Config::read(tmp.path()).unwrap().recovery_days(),
+                1,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_days_out_of_range_or_not_a_number_is_refused() {
+        for body in [
+            r#"{"recovery_days": 3651}"#,
+            r#"{"recovery_days": -1}"#,
+            r#"{"recovery_days": "7"}"#,
+        ] {
+            let tmp = primary();
+            write(tmp.path(), SHARED, body);
+            let error = format!("{:#}", Config::read(tmp.path()).unwrap_err());
+            assert!(
+                error.contains("recovery_days") && error.contains(SHARED),
+                "{body}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -1544,6 +1625,18 @@ mod tests {
         let config = Config::read(&other).unwrap();
         assert!(config.include.is_empty() && config.hooks.is_empty());
         assert_eq!(config.dir.as_deref(), Some(root.as_path()));
+
+        // So is `recovery_days`, for the repository it is set for.
+        write(
+            &root,
+            SHARED,
+            r#"{"repositories": {"app": {"recovery_days": 2}}}"#,
+        );
+        assert_eq!(Config::read(&app).unwrap().recovery_days(), 2);
+        assert_eq!(
+            Config::read(&api).unwrap().recovery_days(),
+            DEFAULT_RECOVERY_DAYS
+        );
     }
 
     #[test]

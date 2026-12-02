@@ -74,6 +74,9 @@ export class Context {
       GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_EMAIL: 'test@example.invalid',
       npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false',
       UV_PYTHON_DOWNLOADS: 'never', NO_COLOR: '1',
+      // Background cleanup would race the scenario's own checks; the
+      // scenarios that test it delete this.
+      GIT_GRAFT_NO_CLEANUP: '1',
     });
     try {
       for (const dir of [this.repo, home, join(this.root,'template')]) mkdirSync(dir);

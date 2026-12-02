@@ -50,7 +50,7 @@ Scoop, Cargo and Linux packages are in the [install guide](docs/install.md). You
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/lifecycle.dark.svg">
-    <img alt="add a graft per task, work and commit as usual, merge back into main, and the graft is archived; git graft restore brings it back" src="docs/assets/lifecycle.light.svg" width="100%">
+    <img alt="add a graft per task, work and commit as usual, merge back into main, and nothing is left behind; git graft restore rebuilds it" src="docs/assets/lifecycle.light.svg" width="100%">
   </picture>
 </p>
 
@@ -62,7 +62,7 @@ cd -
 git graft merge fix-parser --lease <lease>
 ```
 
-The lease is how git-graft knows a graft is yours, so treat it like a password. Merged grafts are archived rather than deleted, and `git graft restore` brings one back if you need it.
+The lease is how git-graft knows a graft is yours, so treat it like a password. A merged graft leaves nothing behind, and `git graft restore` rebuilds it if you need it. Grafts you abandon are cleaned up on their own: anything you hadn't committed or merged is kept, but ignored files such as build output or a local database are deleted.
 
 Install your dependencies once and every new graft gets its own writable `node_modules`, for almost no disk:
 
@@ -162,7 +162,7 @@ Both still write every working file in full. A shared clone also breaks if the o
 
 <br>
 
-Every command can be rerun after an interruption, and archived grafts can be restored. Archives aren't backups, though. [Safety and recovery](docs/safety.md) has the details.
+Every command can be rerun after an interruption, and merged or removed grafts can be restored for a week by default. That isn't a backup, though. [Safety and recovery](docs/safety.md) has the details.
 
 </details>
 

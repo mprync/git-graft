@@ -1,4 +1,5 @@
 //! Graft creation, inspection, integration and recoverable retirement.
+pub(crate) mod cleanup;
 pub(crate) mod hook;
 mod land;
 mod links;
@@ -6,6 +7,7 @@ mod objects;
 mod push;
 mod registry;
 mod remotes;
+mod space;
 mod turns;
 
 use std::{
@@ -391,6 +393,34 @@ fn history_of(request: &Value) -> api::History {
         .unwrap_or_else(|| recorded_history(request))
 }
 
+/// The `add` request that builds the deleted graft `r` again: the options
+/// it was added with, at the commit it was deleted at, under the request ID
+/// its restore recorded, so a retry returns the same graft. The rebuilt
+/// graft starts unlocked.
+fn rebuild_request(r: &Record) -> Result<Spawn> {
+    // The history the graft was built with is passed explicitly instead.
+    let mut args = registry::recorded_request(r)?;
+    args.history = Some(history_of(&r.request));
+    args.request_id = Some(
+        r.rebuilt
+            .clone()
+            .context("restore named no rebuild request")?,
+    );
+    if let Some(base) = registry::rebuild_base(r) {
+        // An orphan branch with commits is rebuilt as an ordinary branch.
+        args.base = base.to_owned();
+        args.orphan = None;
+    }
+    let generated = format!("graft/{}", r.name);
+    args.branch = r
+        .branch
+        .clone()
+        .filter(|branch| args.orphan.is_none() && *branch != generated);
+    args.lock = false;
+    args.reason = None;
+    Ok(args)
+}
+
 /// The reply for a finished graft, with its lease.
 fn with_leftovers(p: &Project, r: &Record) -> Result<Value> {
     with_attempts(p, r, with_lease(r))
@@ -546,23 +576,27 @@ enum Retiring {
 /// Most changed paths a `local_changes` refusal names.
 const LISTED_CHANGES: usize = 200;
 
-/// Refuse to archive a graft whose files hold work Git has not recorded:
-/// staged, unstaged and untracked changes and, unless `allow_ignored`,
-/// ignored files. The refusal is `local_changes`, naming each path with its
-/// status, and touches nothing. For `remove`, `discard_archives` is always
-/// true: `remove --discard` would archive every one of these files with the
-/// rest of the graft, never delete them. `merge` has no such option.
+/// Refuse to retire a graft whose files hold work Git has not recorded:
+/// staged, unstaged and untracked changes and, for `remove`, the
+/// `--include` copies the graft changed, listed as `included`. The refusal is
+/// `local_changes`, naming each path with its status, and touches nothing.
+/// For `remove`, `discard_archives` is always true: `remove --discard` would
+/// archive every one of these files with the rest of the graft, never delete
+/// them. `merge` has no such option, and archives a changed copy instead.
 ///
-/// The `node_modules` that Graft itself attached is not local work; see
-/// `without_attached_install`. Nor are the untracked and ignored files it
-/// copied in at `add` while unchanged; see `include::without_unchanged_copies`.
-fn clean(path: &Path, allow_ignored: bool, retiring: Retiring, storage: &Value) -> Result<()> {
+/// Every other ignored file, such as build output, is disposable and never
+/// listed. Nor is the `node_modules` that Graft itself attached (see
+/// `without_attached_install`), or a copy made at `add` while unchanged (see
+/// `include::without_unchanged_copies`).
+fn clean(path: &Path, retiring: Retiring, storage: &Value) -> Result<()> {
     git::check_idle(path)?;
-    let mut found: Vec<_> = git::changes(path)?
-        .into_iter()
-        .filter(|change| !(allow_ignored && change.status == "!!"))
-        .collect();
-    found = without_graft_files(path, storage, found);
+    let (ignored, mut found): (Vec<_>, Vec<_>) =
+        without_graft_files(path, storage, git::changes(path)?)
+            .into_iter()
+            .partition(|change| change.status == "!!");
+    if matches!(retiring, Retiring::Remove) {
+        found.extend(include::split_changed_copies(path, storage, ignored).0);
+    }
     if found.is_empty() {
         return Ok(());
     }
@@ -572,7 +606,7 @@ fn clean(path: &Path, allow_ignored: bool, retiring: Retiring, storage: &Value) 
         .map(|change| {
             let status = match change.status.as_bytes() {
                 b"??" => "untracked",
-                b"!!" => "ignored",
+                b"!!" => "included",
                 // The staged side names a staged addition or deletion.
                 [b'A', _] | [b' ', b'A'] => "added",
                 [b'D', _] | [b' ', b'D'] => "deleted",
@@ -595,10 +629,7 @@ fn clean(path: &Path, allow_ignored: bool, retiring: Retiring, storage: &Value) 
     }
     Err(api::fault(
         "local_changes",
-        format!(
-            "The graft has {} local changes or ignored files. {remedy}",
-            found.len()
-        ),
+        format!("The graft has {} local changes. {remedy}", found.len()),
         details,
     ))
 }
@@ -607,26 +638,28 @@ fn clean(path: &Path, allow_ignored: bool, retiring: Retiring, storage: &Value) 
 /// file, naming every local change as `clean` does. Neither is a
 /// `pre-archive` hook's to undo, so `remove` checks them before the hook
 /// runs, and the hook's cleanup is not spent on a graft that would be refused
-/// anyway. A graft with only untracked or ignored files is left to `clean`.
+/// anyway. A graft with only untracked, ignored or included files is left
+/// to `clean`.
 fn clean_tracked(path: &Path, retiring: Retiring, storage: &Value) -> Result<()> {
     git::check_idle(path)?;
     let tracked = git::changes(path)?
         .iter()
         .any(|change| change.status != "??" && change.status != "!!");
     if tracked {
-        clean(path, false, retiring, storage)
+        clean(path, retiring, storage)
     } else {
         Ok(())
     }
 }
 
-/// What an archive did. A merge receipt says every commit of the graft was
-/// merged. When `remove --discard` archived commits made after an earlier
+/// What retiring a graft did. A merge receipt says every commit of the graft
+/// was merged. When `remove --discard` archived commits made after an earlier
 /// merge had landed, the action is `remove`: the receipt still names the
 /// merge that landed, and `head` is the archived graft HEAD whose later
-/// commits were never merged.
+/// commits were never merged. `archived` says whether the graft's files were
+/// kept in an archive or deleted.
 fn receipt(p: &Project, r: &Record) -> Result<Value> {
-    let value = match (&r.plan, &r.unmerged_head) {
+    let mut value = match (&r.plan, &r.unmerged_head) {
         (Some(plan), None) => {
             json!({"action":"merge","name":r.name,"target":plan.target,"previous":plan.old,
             "commit":plan.new,"graft_tip":plan.tip,"removed":true,"recovery_lease":r.lease})
@@ -640,6 +673,7 @@ fn receipt(p: &Project, r: &Record) -> Result<Value> {
             json!({"action":"remove","name":r.name,"removed":true,"recovery_lease":r.lease})
         }
     };
+    value["archived"] = json!(r.archive.is_some());
     with_attempts(p, r, value)
 }
 
@@ -652,8 +686,54 @@ fn archived_path(p: &Project, name: &str, lease: &str, reply: &Value) -> Option<
         .map(|r| r.path)
 }
 
+/// Retire the graft `name` as `status`, archiving every file it has.
 fn retire(p: &Project, name: &str, lease: &str, status: Status) -> Result<Value> {
-    receipt(p, &registry::retire(p, name, lease, status, None)?)
+    receipt(
+        p,
+        &registry::retire(p, name, lease, status, None, registry::Keep::Archive)?,
+    )
+}
+
+/// Retire the graft `r` as `status`, keeping only work that exists nowhere
+/// else. A pending archive or deletion is finished as journaled. Otherwise a
+/// graft with nothing unique is deleted, and one that holds such work (a
+/// stash, other refs, commits no primary branch contains, a changed
+/// `--include` copy) is archived without its disposable ignored files. For a
+/// merge, the tip it took counts as merged, as a squash merge leaves it in no
+/// branch. A check that fails keeps the graft: it is archived, with whatever
+/// ignored files the check could not judge.
+fn retire_lean(
+    p: &Project,
+    r: &Record,
+    status: Status,
+    unmerged_head: Option<&str>,
+) -> Result<Value> {
+    let keep = if r.retiring_to().is_some() {
+        registry::Keep::Archive
+    } else {
+        let merged = r
+            .plan
+            .as_ref()
+            .filter(|_| status == Status::Landed)
+            .map(|plan| plan.tip.as_str());
+        // Read before the graft is judged, so the deletion can tell whether
+        // it changed since.
+        let seen = registry::git_state(&r.path);
+        let unique = space::unique_work(r, &r.path, &p.repo, merged);
+        if let (Ok(seen), Ok(unique)) = (seen, &unique)
+            && unique.is_empty()
+        {
+            registry::Keep::Nothing { seen }
+        } else {
+            // Best effort: a failed discard leaves the files in the archive.
+            let _ = space::discard_ignored(p, r);
+            registry::Keep::Archive
+        }
+    };
+    receipt(
+        p,
+        &registry::retire(p, &r.name, &r.lease, status, unmerged_head, keep)?,
+    )
 }
 
 fn destination_contains(p: &Project, plan: &crate::landing::Plan) -> Result<bool> {
@@ -714,7 +794,7 @@ fn land_workspace(p: &Project, opts: &api::Land, hooks: &mut hook::Runner<'_>) -
             r.plan.as_ref().is_some_and(|plan| plan.target == opts.into),
             "retry the recorded merge"
         );
-        return retire(p, &r.name, &r.lease, Status::Landed);
+        return retire_lean(p, &r, Status::Landed, None);
     }
     ensure!(r.status == Status::Active, "graft creation is incomplete");
     // Verify the graft is where its record says before touching its files.
@@ -731,14 +811,6 @@ fn land_workspace(p: &Project, opts: &api::Land, hooks: &mut hook::Runner<'_>) -
             }
         }
     }
-    if !opts.discard_ignored {
-        ensure!(
-            !without_graft_files(&r.path, &r.storage, git::changes(&r.path)?)
-                .iter()
-                .any(|c| c.status == "!!"),
-            "graft has ignored files, such as build output; rerun with --discard-ignored to keep them in its archive"
-        );
-    }
     let plan = if let Some(plan) = &r.plan {
         plan.clone()
     } else {
@@ -752,7 +824,7 @@ fn land_workspace(p: &Project, opts: &api::Land, hooks: &mut hook::Runner<'_>) -
         plan
     };
     let apply = || -> Result<()> {
-        clean(&r.path, opts.discard_ignored, Retiring::Merge, &r.storage)?;
+        clean(&r.path, Retiring::Merge, &r.storage)?;
         ensure!(
             git::oid(&r.path, "HEAD")? == plan.tip,
             "graft HEAD changed during merge"
@@ -773,8 +845,8 @@ fn land_workspace(p: &Project, opts: &api::Land, hooks: &mut hook::Runner<'_>) -
     if git::oid(&r.path, "HEAD")? != plan.tip {
         return keep_advanced(p, r);
     }
-    clean(&r.path, opts.discard_ignored, Retiring::Merge, &r.storage)?;
-    retire(p, &r.name, &r.lease, Status::Landed)
+    clean(&r.path, Retiring::Merge, &r.storage)?;
+    retire_lean(p, &r, Status::Landed, None)
 }
 
 /// Finish a merge whose graft gained commits after the merged tip. Archiving
@@ -791,7 +863,7 @@ fn keep_advanced(p: &Project, mut r: Record) -> Result<Value> {
 }
 
 const PENDING_MERGE: &str =
-    "a merge is pending; retry merge or explicitly archive the complete repository with --discard";
+    "a merge is pending; retry merge, or give up the graft with remove --discard";
 
 fn drop_workspace(
     p: &Project,
@@ -808,7 +880,7 @@ fn drop_workspace(
     }
     let mut r = registry::authenticate(p, &opts.name, &opts.lease)?;
     if r.retiring_to() == Some(Status::Landed) && opts.discard {
-        return retire(p, &r.name, &r.lease, Status::Landed);
+        return retire_lean(p, &r, Status::Landed, None);
     }
     if r.retiring_to().is_none() {
         if opts.discard && r.placing() {
@@ -838,10 +910,7 @@ fn drop_workspace(
                     .then(|| git::oid(&r.path, "HEAD"))
                     .transpose()?
                     .filter(|head| *head != plan.tip);
-                return receipt(
-                    p,
-                    &registry::retire(p, &r.name, &r.lease, Status::Landed, head.as_deref())?,
-                );
+                return retire_lean(p, &r, Status::Landed, head.as_deref());
             }
             crate::landing::require_no_pending_checkout(&p.repo, plan)?;
             r.plan = None;
@@ -852,11 +921,17 @@ fn drop_workspace(
                 r.status == Status::Active,
                 "partial graft requires --discard to archive"
             );
-            clean(&r.path, false, Retiring::Remove, &r.storage)?;
+            clean(&r.path, Retiring::Remove, &r.storage)?;
             registry::require_merged(&r, &p.repo)?;
         }
     }
-    retire(p, &r.name, &r.lease, Status::Dropped)
+    // Graft cannot tell a partial checkout's files apart, so a graft whose
+    // creation never finished is archived whole.
+    if r.status == Status::Active && !r.placing() {
+        retire_lean(p, &r, Status::Dropped, None)
+    } else {
+        retire(p, &r.name, &r.lease, Status::Dropped)
+    }
 }
 
 /// Add `damaged_records` when a record file cannot be used, so the person
@@ -1067,6 +1142,13 @@ pub(crate) fn run_found(
         let (primary, _, state, _) = paths;
         return hook::list(&primary, &state);
     }
+    // Background cleanup takes the cleanup lock before the project lock,
+    // and the build lock only when a full prune is due.
+    if let Command::Gc(a) = &command
+        && a.background
+    {
+        return cleanup::background(paths, a, hooks);
+    }
     let (p, lock) = Project::open_at(paths, !matches!(&command, Command::Spawn(_)))?;
     let p = &p;
     // Commands that only read, or change one graft's record or a turn, run
@@ -1148,7 +1230,9 @@ pub(crate) fn run_found(
             };
             let origin = invoking(p, location, repo)?;
             let builds = builds.context("adding a graft requires the build lock")?;
-            return spawn(p, &origin, args, &lock, builds, hooks, pushing);
+            let added = spawn(p, &origin, args, &lock, builds, hooks, pushing)?;
+            cleanup::note(p, false);
+            return Ok(added);
         }
         Command::SeedLayer(a) => return engine::seed_layer(p, a),
         Command::Drop(a) => {
@@ -1156,6 +1240,9 @@ pub(crate) fn run_found(
             let dropped = drop_workspace(p, a, &mut hooks)?;
             let archived = archived_path(p, &a.name, &a.lease, &dropped);
             let reply = hooks.report(dropped);
+            if reply["removed"] == true {
+                cleanup::note(p, true);
+            }
             // Links are pointed back under the lock of the project that
             // keeps the turn, so this one's locks are released first.
             drop(lock);
@@ -1167,6 +1254,9 @@ pub(crate) fn run_found(
             let landed = land_workspace(p, a, &mut hooks)?;
             let archived = archived_path(p, &a.name, &a.lease, &landed);
             let reply = hooks.report(landed);
+            if reply["removed"] == true {
+                cleanup::note(p, true);
+            }
             drop(lock);
             links::point_back(&p.repo, archived.iter());
             return Ok(reply);
@@ -1174,11 +1264,34 @@ pub(crate) fn run_found(
         Command::Restore(a) => {
             // Read first, so a configuration Graft cannot read refuses the
             // restore instead of reopening a graft whose hooks never ran.
-            let mut hooks = hook::Runner::new(hooks, &lock, builds);
-            let post_restore = hooks.hooks(p, hook::Event::PostRestore)?;
             let config = Config::read(&p.repo)?;
             let untrusted = hook::trust::untrusted_remotes(p, &config)?;
-            let (r, reopened) = registry::restore_locked(p, &a.name, &a.lease)?;
+            let reopen = registry::restore_locked(p, &a.name, &a.lease, || {
+                hook::trust::require(p, &config, hook::Event::PostRestore, hooks)
+            })?;
+            let (r, reopened) = match reopen {
+                registry::Reopen::Archive(r, reopened) => (r, reopened),
+                // A deleted graft is added again, at the commit it was
+                // deleted at, and runs the post-add hooks as an add does.
+                registry::Reopen::Rebuild(r) => {
+                    let builds = builds.context("restoring a graft requires the build lock")?;
+                    let args = rebuild_request(&r)?;
+                    // A merged graft's tip that the primary lacks, after a
+                    // squash merge or an undo, is copied from the private
+                    // merge store, held against Git's GC until the graft is built.
+                    let _held = match (&r.plan, registry::rebuild_base(&r)) {
+                        (Some(plan), Some(base))
+                            if r.status == Status::Landed && !registry::in_primary(p, base)? =>
+                        {
+                            land::import_tip(p, plan)?
+                        }
+                        _ => Vec::new(),
+                    };
+                    return spawn(p, &p.repo, args, &lock, builds, hooks, pushing);
+                }
+            };
+            let post_restore = config.hooks_for(hook::Event::PostRestore);
+            let mut hooks = hook::Runner::new(hooks, &lock, builds);
             let mut reply = with_leftovers(p, &r)?;
             // An archive made before the configuration named remotes gets them now.
             if reopened.is_some() && r.status == Status::Active {
@@ -1222,68 +1335,7 @@ pub(crate) fn run_found(
         Command::Repair { workspace: a, path } => {
             return Ok(summary(&registry::repair(p, &a.name, &a.lease, path)?));
         }
-        Command::Gc(a) => {
-            let mut hooks = hook::Runner::new(hooks, &lock, builds);
-            // Refuse before archiving anything when the pre-archive hooks
-            // need trust they do not have.
-            if a.apply {
-                hooks.hooks(p, hook::Event::PreArchive)?;
-            }
-            // The archives to purge are found before prune archives
-            // anything, so it never purges a graft it has just archived.
-            let purge = a
-                .purge_archives
-                .map(|days| registry::archives_to_purge(p, days))
-                .transpose()?;
-            let retained = registry::prune_with(p, a.apply, &mut |r| hooks.before_prune(p, r))?;
-            let archived: Vec<PathBuf> = retained
-                .iter()
-                .filter(|r| r.reason == Some("archived"))
-                .map(|r| r.path.clone())
-                .collect();
-            let cache = if !a.purge_cache {
-                json!({"requested":false,"purged":false})
-            } else {
-                engine::gc::purge_caches(p, a.apply)?
-            };
-            let mut failed = None;
-            let archives = match purge {
-                None => json!({"requested": false, "purged": []}),
-                Some(purge) => {
-                    let mut archives = json!({
-                        "requested": true,
-                        "older_than_days": purge.days(),
-                        "purged": purge.report(),
-                    });
-                    if a.apply {
-                        let mut purged = Vec::new();
-                        failed = registry::purge_archives(p, &purge, &mut purged).err();
-                        archives["purged"] = json!(purged);
-                    }
-                    archives
-                }
-            };
-            let mut pruned =
-                json!({"applied":a.apply,"retained":retained,"cache":cache,"archives":archives});
-            with_damaged(p, &mut pruned)?;
-            // Links are pointed back under the lock of the project that
-            // keeps the turn, so this one's locks are released first.
-            drop(hooks);
-            drop(lock);
-            links::point_back(&p.repo, archived.iter());
-            // Prune has archived grafts by now, so a purge that fails carries
-            // the whole reply, with the archives it did delete.
-            if let Some(error) = failed {
-                return Err(api::fault(
-                    "purge_failed",
-                    format!(
-                        "The purge of archives did not complete: {error:#}. details has the prune reply, and details.archives.purged lists the archives deleted before the failure"
-                    ),
-                    pruned,
-                ));
-            }
-            return Ok(pruned);
-        }
+        Command::Gc(a) => return cleanup::prune(p, a, &lock, builds, hooks),
         Command::Env(a) => {
             let r = registry::load(p, &a.name)?;
             registry::verify(p, &r)?;
@@ -1345,10 +1397,7 @@ pub(crate) fn run_found(
 mod tests {
     use super::*;
 
-    #[test]
-    fn local_changes_name_each_path_with_its_status() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let repo = temp.path();
+    fn fixture_repo(repo: &Path) -> Result<()> {
         git::bytes(repo, &["init", "-q", "--template=", "-b", "main"])?;
         for (key, value) in [
             ("user.name", "Clean Fixture"),
@@ -1358,18 +1407,26 @@ mod tests {
         ] {
             git::bytes(repo, &["config", key, value])?;
         }
-        std::fs::write(repo.join(".gitignore"), "build/\n")?;
+        std::fs::write(repo.join(".gitignore"), "build/\n.env\n")?;
         std::fs::write(repo.join("tracked.txt"), "tracked\n")?;
         std::fs::write(repo.join("old.txt"), "old\n")?;
         git::bytes(repo, &["add", "-A"])?;
         git::bytes(repo, &["commit", "-qm", "base"])?;
-        clean(repo, false, Retiring::Remove, &Value::Null)?;
+        Ok(())
+    }
+
+    #[test]
+    fn local_changes_name_each_path_with_its_status() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let repo = &temp.path().join("graft");
+        std::fs::create_dir(repo)?;
+        fixture_repo(repo)?;
+        clean(repo, Retiring::Remove, &Value::Null)?;
 
         std::fs::write(repo.join("new.txt"), "new\n")?;
         git::bytes(repo, &["add", "new.txt"])?;
         git::bytes(repo, &["rm", "-q", "old.txt"])?;
-        let error =
-            api::error_json(&clean(repo, false, Retiring::Merge, &Value::Null).unwrap_err());
+        let error = api::error_json(&clean(repo, Retiring::Merge, &Value::Null).unwrap_err());
         assert_eq!(
             error["details"],
             json!({"paths": [
@@ -1382,38 +1439,77 @@ mod tests {
         std::fs::remove_file(repo.join("new.txt"))?;
         git::bytes(repo, &["checkout", "-q", "--", "old.txt"])?;
 
-        std::fs::write(repo.join("tracked.txt"), "edited\n")?;
-        std::fs::write(repo.join("notes.txt"), "untracked\n")?;
+        // Ignored build output is disposable: it is never listed.
         std::fs::create_dir(repo.join("build"))?;
         std::fs::write(repo.join("build").join("out"), "ignored\n")?;
-        let error =
-            api::error_json(&clean(repo, false, Retiring::Remove, &Value::Null).unwrap_err());
+        clean(repo, Retiring::Remove, &Value::Null)?;
+        clean(repo, Retiring::Merge, &Value::Null)?;
+
+        std::fs::write(repo.join("tracked.txt"), "edited\n")?;
+        std::fs::write(repo.join("notes.txt"), "untracked\n")?;
+        let error = api::error_json(&clean(repo, Retiring::Remove, &Value::Null).unwrap_err());
         assert_eq!(error["code"], "local_changes", "{error}");
         assert_eq!(
             error["details"],
             json!({"paths": [
                 {"path": "tracked.txt", "status": "modified"},
                 {"path": "notes.txt", "status": "untracked"},
-                {"path": "build/", "status": "ignored"},
-            ], "count": 3, "discard_archives": true})
+            ], "count": 2, "discard_archives": true})
         );
+        let message = error["message"].as_str().unwrap_or_default();
         assert!(
-            error["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("remove --discard")),
+            message.starts_with("The graft has 2 local changes. ")
+                && message.contains("remove --discard"),
             "{error}"
         );
         assert_eq!(
             std::fs::read_to_string(repo.join("tracked.txt"))?,
             "edited\n"
         );
-
-        // A merge allowed to archive ignored files still names the others.
-        let error = api::error_json(&clean(repo, true, Retiring::Merge, &Value::Null).unwrap_err());
+        let error = api::error_json(&clean(repo, Retiring::Merge, &Value::Null).unwrap_err());
         assert_eq!(error["details"]["count"], 2, "{error}");
         std::fs::write(repo.join("tracked.txt"), "tracked\n")?;
         std::fs::remove_file(repo.join("notes.txt"))?;
-        clean(repo, true, Retiring::Merge, &Value::Null)?;
+        clean(repo, Retiring::Merge, &Value::Null)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_edited_include_copy_refuses_remove_but_not_merge() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let primary = &temp.path().join("primary");
+        let repo = &temp.path().join("graft");
+        std::fs::create_dir(primary)?;
+        std::fs::create_dir(repo)?;
+        fixture_repo(primary)?;
+        fixture_repo(repo)?;
+        std::fs::write(primary.join(".env"), "SECRET=1\n")?;
+        let included = include::copy(
+            primary,
+            repo,
+            &include::Patterns::Requested(vec![".env".to_owned()]),
+            false,
+            &[],
+        )?;
+        assert_eq!(included["files"], 1, "{included}");
+        let storage = json!({"included": included});
+        std::fs::create_dir(repo.join("build"))?;
+        std::fs::write(repo.join("build").join("out"), "ignored\n")?;
+        // An unchanged copy came from the primary.
+        clean(repo, Retiring::Remove, &storage)?;
+
+        // Sleep past the change time's resolution so the edit shows.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(repo.join(".env"), "SECRET=2\n")?;
+        let error = api::error_json(&clean(repo, Retiring::Remove, &storage).unwrap_err());
+        assert_eq!(error["code"], "local_changes", "{error}");
+        assert_eq!(
+            error["details"],
+            json!({"paths": [{"path": ".env", "status": "included"}], "count": 1,
+                "discard_archives": true})
+        );
+        // A merge archives the edited copy instead of refusing.
+        clean(repo, Retiring::Merge, &storage)?;
         Ok(())
     }
 }

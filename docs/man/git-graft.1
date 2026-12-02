@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH git-graft 1  "git-graft 0.3.0" 
+.TH git-graft 1  "git-graft 0.4.0" 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
@@ -33,15 +33,15 @@ Print version
 Workflow:
   git graft add fix\-parser                               Create a graft; prints its path and lease
   cd ../<repo>.graft/fix\-parser                          Edit, test and commit with ordinary Git
-  git graft merge fix\-parser \-\-lease <lease>             Merge into main and archive the graft
+  git graft merge fix\-parser \-\-lease <lease>             Merge into main; a merged graft is deleted
   git graft push fix\-parser \-\-lease <lease>              Or push its commits to origin for a pull request
-  git graft restore fix\-parser \-\-lease <recovery_lease>  Reopen an archived graft
+  git graft restore fix\-parser \-\-lease <recovery_lease>  Bring a merged or removed graft back
 
 Leases:
   `add` returns a lease, a secret that proves the graft is yours. Commands that
   change a graft need it, through \-\-lease or the GIT_GRAFT_LEASE environment
-  variable. Archiving returns a recovery_lease; `restore` takes it and returns a
-  new lease. Keep leases out of logs.
+  variable. Merging and removing return a recovery_lease; `restore` takes it and
+  returns a new lease. Keep leases out of logs.
 
 Output:
   Every command prints JSON. A failure exits non\-zero and prints a JSON error
@@ -79,19 +79,19 @@ Install and reuse dependencies
 Show the hooks and remotes .graftconfig and .graftconfig.local define, and trust them
 .TP
 \fBmerge\fR
-Merge a graft's commits into a local branch, then archive the graft
+Merge a graft's commits into a local branch, then delete the graft, or archive it if it holds work the merge did not take
 .TP
 \fBpush\fR
 Push a graft's commits to a branch on a remote of the primary repository
 .TP
 \fBremove\fR
-Archive a graft and its files. Refuses if it has unmerged work unless \-\-discard is given
+Delete a graft whose work is merged. Refuses if it has unmerged work unless \-\-discard is given, which archives that work
 .TP
 \fBprune\fR
-Archive every expired graft. Previews unless \-\-apply is given
+Delete expired grafts that hold nothing unmerged, slim the rest, and expire old archives. Previews unless \-\-apply is given
 .TP
 \fBrestore\fR
-Reopen an archived graft
+Reopen a merged, removed or archived graft. A deleted graft is rebuilt from its last commit
 .TP
 \fBlock\fR
 Protect a graft from moves, pruning and cleanup
@@ -114,4 +114,4 @@ Run \fBgit graft\fR \fICOMMAND\fR \fB\-\-help\fR for a command's options and exa
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH VERSION
-v0.3.0
+v0.4.0

@@ -186,9 +186,11 @@ export const cases: Scenario[] = [
       writeFileSync(join(ws.path, 'ignored', 'secret.txt'), 'ignored bytes');
       mkdirSync(join(ws.path, 'empty'));
       const previous = ctx.git(['status', '--porcelain', '--ignored'], ws.path);
+      assert.match(previous, /\n!! ignored\/$/);
       const index = readFileSync(join(ws.path, '.git', 'index'));
       const retired = drop(ctx, name, ws.lease);
       assert.equal(retired.recovery_lease, ws.lease);
+      assert.equal(retired.archived, true);
       assert.equal(existsSync(ws.path), false);
       const archive = archivePath(ctx, ws.result.id);
       assert.deepEqual(readFileSync(join(archive, '.git', 'index')), index);
@@ -216,10 +218,10 @@ export const cases: Scenario[] = [
       assert.equal(ctx.git(['show', 'refs/stash:tracked.txt'], ws.path), 'stashed bytes');
       ctx.git(['fsck', '--full'], ws.path);
       assert.equal(ctx.git(['show', ':tracked.txt'], ws.path), 'staged bytes');
-      assert.equal(ctx.git(['status', '--porcelain', '--ignored'], ws.path), previous);
+      assert.equal(ctx.git(['status', '--porcelain', '--ignored'], ws.path), previous.replace('\n!! ignored/', ''));
       assert.equal(readFileSync(tracked, 'utf8'), 'unstaged bytes');
       assert.equal(readFileSync(join(ws.path, 'untracked.txt'), 'utf8'), 'untracked bytes');
-      assert.equal(readFileSync(join(ws.path, 'ignored', 'secret.txt'), 'utf8'), 'ignored bytes');
+      assert.equal(existsSync(join(ws.path, 'ignored')), false, 'ignored files are not archived');
       assert.equal(ctx.cli(['status', name, '--env']).runtime_dir, env.runtime_dir);
       assert.equal(readFileSync(runtime, 'utf8'), 'private runtime');
       assert.ok(existsSync(join(ws.path, 'empty')));
@@ -250,6 +252,7 @@ export const cases: Scenario[] = [
     name: 'prune and restore replay after interrupted filesystem transitions',
     run(ctx) {
       const seed = ctx.spawn('archive-root');
+      writeFileSync(join(seed.path, 'draft.txt'), 'draft');
       drop(ctx, 'archive-root', seed.lease);
       const ws = ctx.spawn('retry');
       const id = ws.result.id;
@@ -299,23 +302,38 @@ export const cases: Scenario[] = [
     },
   },
   {
-    name: 'landing with ignored files keeps the original checkout for restore',
+    name: 'landing deletes ignored files and keeps work it did not take for restore',
     run(ctx) {
-      const name = 'ignored-land';
-      const ws = ctx.spawn(name);
-      const tip = history(ctx, ws.path, 'landed work');
-      mkdirSync(join(ws.path, 'ignored'));
-      writeFileSync(join(ws.path, 'ignored', 'local.txt'), 'ignored work');
-      const args = ['merge', name, '--lease', ws.lease];
-      assert.match(String(ctx.fail(args).message), /ignored files/i);
-      assert.equal(ctx.git(['rev-parse', 'main']), ctx.git(['rev-parse', tip + '^'], ws.path));
-      const landed = ctx.cli([...args, '--discard-ignored']);
-      assert.equal(landed.commit, tip);
-      assert.equal(ctx.git(['rev-parse', 'main']), tip);
-      assert.equal(existsSync(ws.path), false);
-      assert.equal(readFileSync(join(archivePath(ctx, ws.result.id), 'ignored', 'local.txt'), 'utf8'), 'ignored work');
-      ctx.cli(restore(name, ws.lease));
-      assert.equal(readFileSync(join(ws.path, 'ignored', 'local.txt'), 'utf8'), 'ignored work');
+      const land = (name: string, setup: (path: string) => void) => {
+        const ws = ctx.spawn(name);
+        const tip = history(ctx, ws.path, name);
+        setup(ws.path);
+        mkdirSync(join(ws.path, 'ignored'));
+        writeFileSync(join(ws.path, 'ignored', 'local.txt'), 'ignored output');
+        const landed = ctx.cli(['merge', name, '--lease', ws.lease]);
+        assert.equal(landed.commit, tip);
+        assert.equal(ctx.git(['rev-parse', 'main']), tip);
+        assert.equal(existsSync(ws.path), false);
+        return { ws, tip, landed };
+      };
+
+      const clean = land('ignored-land', () => {});
+      assert.equal(clean.landed.archived, false);
+      ctx.cli(restore('ignored-land', clean.ws.lease));
+      assert.equal(ctx.git(['rev-parse', 'HEAD'], clean.ws.path), clean.tip);
+      assert.equal(existsSync(join(clean.ws.path, 'ignored')), false);
+
+      const stashed = land('stashed-land', path => {
+        writeFileSync(join(path, 'tracked.txt'), 'stashed work');
+        ctx.git(['stash', 'push', '-qm', 'kept'], path);
+      });
+      assert.equal(stashed.landed.archived, true);
+      const archive = archivePath(ctx, stashed.ws.result.id);
+      assert.equal(ctx.git(['show', 'refs/stash:tracked.txt'], archive), 'stashed work');
+      assert.equal(existsSync(join(archive, 'ignored')), false);
+      ctx.cli(restore('stashed-land', stashed.ws.lease));
+      assert.equal(ctx.git(['rev-parse', 'HEAD'], stashed.ws.path), stashed.tip);
+      assert.equal(ctx.git(['show', 'refs/stash:tracked.txt'], stashed.ws.path), 'stashed work');
     },
   },
   {
@@ -359,6 +377,8 @@ export const cases: Scenario[] = [
       ctx.git(['add', 'inside', 'outside']);
       ctx.git(['commit', '-qm', 'sparse fixture']);
       const ws = ctx.spawn('sparse', ['--sparse', 'inside']);
+      // Untracked work, so remove archives the graft instead of deleting it.
+      writeFileSync(join(ws.path, 'inside', 'draft.txt'), 'draft');
       const file = join(ws.path, 'inside', 'work.txt');
       if (process.platform !== 'win32') chmodSync(file, 0o600);
       assert.equal(existsSync(join(ws.path, 'outside', 'work.txt')), false);
@@ -370,6 +390,7 @@ export const cases: Scenario[] = [
       if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
 
       const ordinary = ctx.spawn('mode');
+      writeFileSync(join(ordinary.path, 'draft.txt'), 'draft');
       const tracked = join(ordinary.path, 'tracked.txt');
       if (process.platform !== 'win32') chmodSync(tracked, 0o600);
       drop(ctx, 'mode', ordinary.lease);
@@ -431,6 +452,7 @@ export const cases: Scenario[] = [
 
       // A deleted archive keeps its record, so the failure names where it was.
       const gone = ctx.spawn('gone');
+      writeFileSync(join(gone.path, 'work.txt'), 'gone work');
       drop(ctx, 'gone', gone.lease);
       const goneArchive = archivePath(ctx, gone.result.id);
       rmSync(goneArchive, { recursive: true, force: true });
@@ -511,7 +533,7 @@ export const cases: Scenario[] = [
       ctx.cli(restore('survivor', ws.lease));
       assert.equal(ctx.git(['rev-parse', 'HEAD'], ws.path), tip);
       assert.equal(readFileSync(join(ws.path, 'untracked.txt'), 'utf8'), 'untracked');
-      assert.equal(readFileSync(join(ws.path, 'ignored', 'local.txt'), 'utf8'), 'ignored');
+      assert.equal(existsSync(join(ws.path, 'ignored')), false);
       ctx.git(['fsck', '--full'], ws.path);
     },
   },
@@ -552,12 +574,16 @@ export const cases: Scenario[] = [
     },
   },
   {
-    name: 'archives keep ignored credentials in owner-only directories',
+    name: 'archives keep edited ignored credentials in owner-only directories',
     run(ctx) {
-      const ws = ctx.spawn('secrets');
+      mkdirSync(join(ctx.repo, '.git', 'info'), { recursive: true });
+      writeFileSync(join(ctx.repo, '.git', 'info', 'exclude'), '.env\n');
+      writeFileSync(join(ctx.repo, '.env'), 'TOKEN=shared\n');
+      const ws = ctx.spawn('secrets', ['--include', '.env']);
       mkdirSync(join(ws.path, '.git', 'info'), { recursive: true });
       writeFileSync(join(ws.path, '.git', 'info', 'exclude'), '.env\n');
       const secret = join(ws.path, '.env');
+      // An edited copy exists nowhere else, so remove archives it.
       writeFileSync(secret, 'TOKEN=private\n');
       if (process.platform !== 'win32') chmodSync(secret, 0o600);
       assert.equal(ctx.git(['status', '--porcelain', '--ignored', '.env'], ws.path), '!! .env');

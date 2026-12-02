@@ -253,7 +253,7 @@ function run(arm: 'graft' | 'native', payload: Buffer[], archive: {path:string; 
     });
     stage('land-drop', () => {
       if (arm === 'graft') {
-        receipts.push(timed('git graft merge', () => graft(['merge','agent-0','--lease',leases[0],'--into','integration','--commit','agent change','--discard-ignored'])));
+        receipts.push(timed('git graft merge', () => graft(['merge','agent-0','--lease',leases[0],'--into','integration','--commit','agent change'])));
         receipts.push(timed('git graft remove', () => graft(['remove','agent-1','--lease',leases[1],'--discard'])));
       } else {
         timed('git add', () => git(['add','source.txt'],paths[0]));

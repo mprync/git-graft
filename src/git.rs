@@ -311,7 +311,7 @@ pub(crate) fn absolute_git_dir(dir: &Path) -> Result<PathBuf> {
     )?)?)
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Change {
     pub status: String,
     pub path: String,

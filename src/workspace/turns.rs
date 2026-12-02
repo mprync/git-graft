@@ -1822,7 +1822,7 @@ mod tests {
         assert!(!graft.exists());
         assert_eq!(fs::read_link(&link)?, f.app);
 
-        // So does prune, when it archives an expired graft.
+        // So does prune, when it deletes an expired graft.
         let (expired, _) = add(&f.app, "expired")?;
         assert_eq!(ask_with(&f.app, "agent-2", &[&expired])?["granted"], true);
         assert_eq!(fs::read_link(&link)?, expired);
@@ -1836,9 +1836,11 @@ mod tests {
                 apply: true,
                 purge_cache: false,
                 purge_archives: None,
+                background: false,
+                skip_hooks: false,
             }),
         )?;
-        assert_eq!(pruned["retained"][0]["reason"], "archived", "{pruned}");
+        assert_eq!(pruned["retained"][0]["reason"], "deleted", "{pruned}");
         assert_eq!(fs::read_link(&link)?, f.app);
         Ok(())
     }

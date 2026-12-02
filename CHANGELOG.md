@@ -6,9 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-03
+
+**Upgrade from 0.3.0:** the first cleanup deletes merged archives that hold nothing unmerged. Every other archive is kept 7 days from then (set `recovery_days` in `.graftconfig` to keep them longer). Don't downgrade afterwards.
+
 ### Added
 
+- Graft cleans up on its own after `add`, `merge` and `remove`, at most hourly, without slowing them: expired grafts with nothing unmerged are deleted, others lose their build output.
+- Archives and recovery records expire after 7 days; `recovery_days` in `.graftconfig` changes that, down to 1 day.
 - `links` in `.graftconfig` keeps a link per repository under `.graft/links/` that follows a shared resource's turn to the holder's grafts, so a development stack can serve them without rewriting its configuration.
+
+### Changed
+
+- `merge` and `remove` delete a graft whose work is merged instead of archiving it; one that still holds unmerged work is archived without its build output. A merged graft used to keep everything, `node_modules` included.
+- Ignored files such as build output or a local database no longer stop `merge` or `remove`, and are deleted with the graft; `--discard-ignored` is accepted and does nothing.
+- `restore` rebuilds a merged or removed graft from its last commit.
+- `prune` treats work already in a local branch as merged.
 
 ## [0.3.0] - 2026-11-26
 
@@ -82,7 +95,8 @@ First public release.
 - Interrupted adds and merges resume or reverse safely from the files on disk.
 - A damaged record or a moved primary checkout fails safely without affecting other grafts.
 
-[Unreleased]: https://github.com/mprync/git-graft/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/mprync/git-graft/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/mprync/git-graft/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mprync/git-graft/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mprync/git-graft/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mprync/git-graft/releases/tag/v0.1.0

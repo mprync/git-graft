@@ -586,7 +586,7 @@ export const cases: Scenario[] = [
       const gate = new Gate(ctx, rival);
       const unhook = holdReferenceUpdate(ctx, gate);
       try {
-        const merge = graft(ctx, ['merge', 'raced', '--lease', ws.lease, '--discard-ignored']);
+        const merge = graft(ctx, ['merge', 'raced', '--lease', ws.lease]);
         await waitFor(() => existsSync(gate.reached), 'the merge to reach the ref update');
         const other = rival === 'remove' ? graft(ctx, ['remove', 'raced', '--lease', ws.lease, '--discard'])
           : rival === 'prune' ? graft(ctx, ['prune', '--apply'])
@@ -601,10 +601,10 @@ export const cases: Scenario[] = [
           assert.equal(result.ok, true, JSON.stringify(result.json));
           assert(Array.isArray(result.json.retained));
           const reasons = result.json.retained.map(objectResult).filter(w => w.name === 'raced').map(w => w.reason);
-          assert(reasons.every(reason => reason !== 'archived'), 'prune archived a graft that was merging');
+          assert(reasons.every(reason => reason !== 'archived' && reason !== 'deleted'), 'prune retired a graft that was merging');
         } else {
           const { ok, json } = 'ok' in raced ? raced : { ok: !raced.isError, json: raced.value };
-          if (ok) assert.equal(json.action, 'merge', 'remove reported a different archive: ' + JSON.stringify(json));
+          if (ok) assert.equal(json.action, 'merge', 'remove reported a different receipt: ' + JSON.stringify(json));
           else assert.match(String(json.code), /workspace_busy|operation_failed/, JSON.stringify(json));
         }
       } finally {
@@ -614,10 +614,11 @@ export const cases: Scenario[] = [
       }
       assert.equal(ctx.git(['rev-parse', 'main']), tip);
       assert.equal(readFileSync(join(ctx.repo, 'feature.txt'), 'utf8'), 'raced work\n');
-      assert.equal(existsSync(ws.path), false, 'the merged graft should be archived');
+      assert.equal(existsSync(ws.path), false, 'the merged graft should be gone');
       const restored = restore(ctx, 'raced', ws.lease);
       assert.equal(ctx.git(['rev-parse', 'HEAD'], restored), tip);
-      assert.equal(readFileSync(join(restored, 'ignored', 'build.log'), 'utf8'), 'ignored output\n');
+      assert.equal(readFileSync(join(restored, 'feature.txt'), 'utf8'), 'raced work\n');
+      assert.equal(existsSync(join(restored, 'ignored')), false, 'ignored files were deleted with the graft');
     },
   })),
   {
