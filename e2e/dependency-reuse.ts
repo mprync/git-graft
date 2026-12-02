@@ -430,7 +430,7 @@ export const cases: Scenario[] = [{
     assert(!existsSync(join(graft.path, 'node_modules')));
   },
 }, {
-  name: 'a graft with only its attached shared install removes without --discard until the install changes',
+  name: 'a graft with an attached shared install removes without --discard and leaves the shared install intact',
   run(ctx) {
     const fixture = npmArchive(ctx.root, 4096);
     const manifest = { name: 'consumer', version: '1.0.0', private: true, dependencies: { 'graft-fixture': '1.0.0' } };
@@ -452,12 +452,14 @@ export const cases: Scenario[] = [{
       ctx.unavailable('shared dependencies require native copy-on-write');
     }
 
-    // Untouched since attaching: remove archives it, and every byte survives.
+    // Untouched since attaching: remove deletes the graft, and restore rebuilds
+    // it with the same install attached.
     const fresh = ctx.spawn('fresh');
     assert.equal(objectResult(objectResult(fresh.result.storage).dependencies).status, 'attached');
     const freshInstall = tree(join(fresh.path, 'node_modules'));
     const removed = ctx.cli(['remove', 'fresh', '--lease', fresh.lease]);
     assert.equal(removed.removed, true);
+    assert.equal(removed.archived, false);
     assert(!existsSync(fresh.path));
     const reopened = ctx.cli(['restore', 'fresh', '--lease', String(removed.recovery_lease)]);
     assert.deepEqual(tree(join(String(reopened.path), 'node_modules')), freshInstall);
@@ -470,32 +472,23 @@ export const cases: Scenario[] = [{
     assert.equal(ctx.cli(['merge', 'merged', '--lease', merged.lease]).removed, true);
     assert.equal(readFileSync(join(ctx.repo, 'feature.txt'), 'utf8'), 'done\n');
 
-    // Another ignored file still counts, even beside an unchanged install.
-    const other = ctx.spawn('other');
-    mkdirSync(join(other.path, 'ignored'));
-    writeFileSync(join(other.path, 'ignored', 'note.txt'), 'local');
-    const refused = ctx.fail(['remove', 'other', '--lease', other.lease]);
-    assert.equal(refused.code, 'local_changes', JSON.stringify(refused));
-    const others = (objectResult(refused.details).paths as { path: string }[]).map(entry => entry.path);
-    assert.deepEqual(others, ['ignored/']);
-
-    // A change after attaching makes the install local work.
+    // Ignored files are disposable, a changed install included. Deleting the
+    // graft never reaches the shared install: a rebuild attaches it unchanged.
     for (const [name, change] of [
+      ['other', (modules: string) => {
+        mkdirSync(join(modules, '..', 'ignored'));
+        writeFileSync(join(modules, '..', 'ignored', 'note.txt'), 'local');
+      }],
       ['edited', (modules: string) => writeFileSync(join(modules, 'graft-fixture', 'index.js'), 'module.exports = 1;\n')],
       ['added', (modules: string) => writeFileSync(join(modules, 'graft-extra.txt'), 'extra')],
       ['deleted', (modules: string) => rmSync(join(modules, 'graft-fixture', 'package.json'))],
     ] as const) {
       const changed = ctx.spawn(name);
-      const modules = join(changed.path, 'node_modules');
-      change(modules);
-      const edited = tree(modules);
-      const blocked = ctx.fail(['remove', name, '--lease', changed.lease]);
-      assert.equal(blocked.code, 'local_changes', JSON.stringify(blocked));
-      const paths = (objectResult(blocked.details).paths as { path: string }[]).map(entry => entry.path);
-      assert.deepEqual(paths, ['node_modules/']);
-      assert.deepEqual(tree(modules), edited);
-      const kept = ctx.cli(['remove', name, '--lease', changed.lease, '--discard']);
-      assert.equal(kept.removed, true);
+      change(join(changed.path, 'node_modules'));
+      assert.equal(ctx.cli(['remove', name, '--lease', changed.lease]).archived, false, name);
+      assert(!existsSync(changed.path), name);
+      const rebuilt = ctx.cli(['restore', name, '--lease', changed.lease]);
+      assert.deepEqual(tree(join(String(rebuilt.path), 'node_modules')), freshInstall, name);
     }
   },
 }];

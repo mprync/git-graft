@@ -450,7 +450,7 @@ export const cases: Scenario[] = [
         const reasons = Object.fromEntries(result.retained.map(objectResult).map(workspace => [workspace.name, workspace.reason]));
         assert.deepEqual(reasons, {
           [ws.name]: 'missing_or_replaced', [locked.name]: 'locked',
-          [expired.name]: result.applied ? 'archived' : 'eligible', [dirty.name]: 'dirty',
+          [expired.name]: result.applied ? 'deleted' : 'eligible', [dirty.name]: 'dirty',
         });
       }
       assert(!existsSync(expired.path));
@@ -531,9 +531,12 @@ export const cases: Scenario[] = [
       // The native checkout's branch stays behind; remove keeps it unless discarded.
       assert.match(String(ctx.fail(['remove', ...owned]).message), /branch external/);
       ctx.git(['branch', '-qD', 'external'], destination);
-      ctx.cli(['remove', ...owned]);
-      ctx.cli(['restore', ...owned]);
-      ctx.git(['fsck', '--full'], destination);
+      // The graft holds nothing of its own now, so it is deleted and rebuilt
+      // where add puts it, not where it was moved.
+      assert.equal(ctx.cli(['remove', ...owned]).archived, false);
+      assert.equal(existsSync(destination), false);
+      assert.equal(ctx.cli(['restore', ...owned]).path, ws.path);
+      ctx.git(['fsck', '--full'], ws.path);
     },
   },
   {
@@ -680,7 +683,7 @@ export const cases: Scenario[] = [
       const aged = snapshot(records, aside);
       const pruned = ctx.cli(['prune', '--apply']);
       assert(Array.isArray(pruned.retained));
-      assert(pruned.retained.map(objectResult).every(w => w.reason !== 'archived'), JSON.stringify(pruned));
+      assert(pruned.retained.map(objectResult).every(w => w.reason !== 'archived' && w.reason !== 'deleted'), JSON.stringify(pruned));
       assert.deepEqual(snapshot(records, aside), aged);
       assert.notDeepEqual(aged, before);
       assert.equal(existsSync(env.root), false);

@@ -526,7 +526,7 @@ export const cases: Scenario[] = [
       const owned = { name: 'all', lease: string(all.lease, 'all lease') };
       const refused = await call(client, 'graft_remove', owned, true);
       assert.equal(refused.code, 'local_changes');
-      assert.deepEqual(object(refused.details, 'refusal details').paths, [{ path: '.env', status: 'ignored' }]);
+      assert.deepEqual(object(refused.details, 'refusal details').paths, [{ path: '.env', status: 'included' }]);
       await call(client, 'graft_remove', { ...owned, discard: true });
       assert.equal(readFileSync(join(ctx.repo, '.env'), 'utf8'), 'SECRET=primary\n');
 
@@ -607,7 +607,7 @@ export const cases: Scenario[] = [
       ctx.coverTool('graft_renew');
 
       const discarded = await call(client, 'graft_remove', owned);
-      assert.deepEqual(discarded, { action: 'remove', name, removed: true, recovery_lease: first.lease });
+      assert.deepEqual(discarded, { action: 'remove', name, removed: true, archived: false, recovery_lease: first.lease });
       assert(!existsSync(first.path));
       assertRefMissing(ctx, name);
       assert.deepEqual(await call(client, 'graft_remove', owned), discarded);
@@ -628,7 +628,11 @@ export const cases: Scenario[] = [
       assert.notEqual(second.lease, first.lease);
       assert.deepEqual(await call(client, 'graft_remove', owned), discarded);
       await call(client, 'graft_merge', owned, true);
-      assert.equal((await call(client, 'graft_renew', owned, true)).code, 'lease_mismatch');
+      // The deleted graft keeps its record, which points at the rebuilt one.
+      const consumed = await call(client, 'graft_renew', owned, true);
+      assert.equal(consumed.code, 'graft_archived');
+      assert.match(String(consumed.message), /already restored/);
+      assert(!JSON.stringify(consumed).includes(second.lease));
       assert.equal(readFileSync(join(second.path, 'tracked.txt'), 'utf8'), 'initial\n');
 
       const dirty = await spawnWorkspace(client, 'dirty');
@@ -655,11 +659,11 @@ export const cases: Scenario[] = [
       const applied = ctx.cli(['prune', '--apply']);
       assert.equal(applied.applied, true);
       assert(Array.isArray(applied.retained));
-      const archived = applied.retained.map(value => object(value, 'GC workspace'))
-        .find(item => item.reason === 'archived');
-      assert(archived);
-      assert.equal(archived.name, 'stale');
-      assert.equal(workspacePath(archived), stale.path);
+      const deleted = applied.retained.map(value => object(value, 'GC workspace'))
+        .find(item => item.reason === 'deleted');
+      assert(deleted);
+      assert.equal(deleted.name, 'stale');
+      assert.equal(workspacePath(deleted), stale.path);
       assert(!JSON.stringify(applied).includes(stale.lease));
       assert(!existsSync(stale.path));
       assertRefMissing(ctx, 'stale');
@@ -670,6 +674,7 @@ export const cases: Scenario[] = [
       assert.equal(readFileSync(join(dirty.path, 'local.txt'), 'utf8'), 'untracked\n');
       const parked = await call(client, 'graft_remove', { name: 'dirty', lease: dirty.lease, discard: true });
       assert.equal(parked.recovery_lease, dirty.lease);
+      assert.equal(parked.archived, true);
       for (const [label, published] of [['doctor', ctx.cli(['doctor'])], ['graft_list', await call(client, 'graft_list')],
         ['prune --expired', ctx.cli(['prune'])]] as const) {
         assert(!JSON.stringify(published).includes(dirty.lease), label + ' disclosed a retired graft lease');
@@ -726,7 +731,8 @@ export const cases: Scenario[] = [
       const landed = await call(client, 'graft_merge', landArgs);
       const commit = string(landed.commit, 'landed commit');
       assert.deepEqual(landed, {
-        action: 'merge', name, target: 'retry-target', previous, commit, graft_tip: tip, removed: true, recovery_lease: workspace.lease,
+        action: 'merge', name, target: 'retry-target', previous, commit, graft_tip: tip, removed: true, archived: false,
+        recovery_lease: workspace.lease,
       });
       assert.equal(ctx.git(['rev-parse', 'HEAD'], target), commit);
       assert.equal(ctx.git(['show', '-s', '--format=%P', commit]), previous);
@@ -806,7 +812,8 @@ export const cases: Scenario[] = [
       const receipt = await call(client, 'graft_merge', owned);
       assert.deepEqual(receipt, {
         action: 'merge', name, target: 'main', previous: base, commit: tip,
-        graft_tip: tip, removed: true, recovery_lease: workspace.lease,
+        // The private tag exists nowhere else, so the merge archives the graft.
+        graft_tip: tip, removed: true, archived: true, recovery_lease: workspace.lease,
       });
       assert(!existsSync(repaired));
       assert.equal(readFileSync(join(ctx.repo, 'feature.txt'), 'utf8'), 'feature\n');
@@ -845,7 +852,7 @@ export const cases: Scenario[] = [
       assert.notEqual(reopened.lease, lease);
       assert.equal(ctx.git(['show', ':staged.txt'], repaired), 'staged');
       assert.equal(readFileSync(join(repaired, 'untracked.txt'), 'utf8'), 'untracked\n');
-      assert.equal(readFileSync(join(repaired, 'ignored', 'output'), 'utf8'), 'ignored build output\n');
+      assert(!existsSync(join(repaired, 'ignored')), 'ignored files are not archived');
       assert.equal(ctx.git(['rev-parse', 'refs/tags/private-tag'], repaired), tip);
       assertRefMissing(ctx, name);
       assert.deepEqual(nativePaths(), inventory);

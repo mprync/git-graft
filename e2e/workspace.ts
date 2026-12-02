@@ -289,7 +289,9 @@ export const cases: Scenario[] = [
 
         assert.equal(ctx.cli(['status', ws.name]).locked, 'packing up');
         ctx.cli(owned('unlock', ws));
-        const drop = owned('remove', ws);
+        // Untracked work, so the graft is archived and restores where it was moved.
+        write(repaired, 'draft.txt', 'unsaved');
+        const drop = owned('remove', ws, '--discard');
         const retired = ctx.cli(drop);
         assert.equal(retired.recovery_lease, ws.lease);
         assert(!existsSync(repaired));
@@ -312,6 +314,7 @@ export const cases: Scenario[] = [
         assert.deepEqual(ctx.cli(owned('restore', ws)), restored);
         ctx.fail(owned('lock', ws));
         assertRepository(ctx, repaired);
+        assert.equal(read(repaired, 'draft.txt'), 'unsaved');
       });
     },
   },

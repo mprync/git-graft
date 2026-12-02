@@ -229,11 +229,11 @@ export const cases: Scenario[] = [
       const restored = ctx.cli(['restore', 'plain', '--lease', added.lease]);
       assert(!('hooks' in restored));
       const removed = ctx.cli(['remove', 'plain', '--lease', String(restored.lease)]);
-      assert.deepEqual(removed, { action: 'remove', name: 'plain', removed: true, recovery_lease: restored.lease });
+      assert.deepEqual(removed, { action: 'remove', name: 'plain', removed: true, archived: false, recovery_lease: restored.lease });
       const idle = ctx.spawn('idle');
       expire(ctx, idle.result.id);
       const pruned = retained(ctx.cli(['prune', '--apply'])).get('idle');
-      assert.equal(pruned?.reason, 'archived');
+      assert.equal(pruned?.reason, 'deleted');
       assert(pruned && !('hooks' in pruned));
       // A hook for another event changes nothing either.
       define(ctx, 'never', { event: 'post-restore', argv: ['never-started'] });
@@ -269,6 +269,8 @@ export const cases: Scenario[] = [
         GIT_GRAFT_BRANCH: 'graft/prepared',
         GIT_GRAFT_BASE: ctx.git(['rev-parse', 'HEAD']),
         GIT_GRAFT_PORT: String(added.port),
+        // The harness's own, inherited like the rest of the environment.
+        GIT_GRAFT_NO_CLEANUP: '1',
       });
       assert.equal(realpathSync(run.env.GIT_GRAFT_PRIMARY), realpathSync(ctx.repo));
       assert.equal(realpathSync(run.env.GIT_GRAFT_CONFIG_DIR), realpathSync(ctx.repo));
@@ -329,18 +331,18 @@ export const cases: Scenario[] = [
     },
   },
   {
-    name: 'a pre-archive hook removes what post-add made so remove and merge proceed',
+    name: 'a pre-archive hook removes what post-add made before remove and merge delete the graft',
     run(ctx) {
       register(ctx, 'post-add', 'prepare');
+      // The ignored file the post-add hook made is no work: it stops nothing.
+      const plain = ctx.spawn('plain');
+      assert.equal(ctx.cli(['remove', 'plain', '--lease', plain.lease]).archived, false);
+      assert(!existsSync(plain.path));
       const kept = ctx.spawn('kept');
-      // Without a pre-archive hook, the file the post-add hook made stops a plain remove.
-      const refused = ctx.fail(['remove', 'kept', '--lease', kept.lease]);
-      assert.equal(refused.code, 'local_changes');
-      assert(existsSync(join(kept.path, 'ignored', 'prepared.txt')));
 
       const log = register(ctx, 'pre-archive', 'clean');
       const removed = ctx.cli(['remove', 'kept', '--lease', kept.lease]);
-      assert.deepEqual(removed, { action: 'remove', name: 'kept', removed: true, recovery_lease: kept.lease,
+      assert.deepEqual(removed, { action: 'remove', name: 'kept', removed: true, archived: false, recovery_lease: kept.lease,
         hooks: [ran('pre-archive', 'clean kept')] });
       assert(!existsSync(kept.path));
       assert.equal(runs(log)[0].env.GIT_GRAFT_HOOK, 'pre-archive');
@@ -377,9 +379,8 @@ export const cases: Scenario[] = [
       ctx.git(['add', 'tracked.txt'], edited.path);
       const refusal = ctx.fail(['remove', 'edited', '--lease', edited.lease]);
       assert.equal(refusal.code, 'local_changes');
-      // The refusal names every local change, the setup's ignored file too.
-      assert.deepEqual(objectResult(refusal.details).paths,
-        [{ path: 'tracked.txt', status: 'modified' }, { path: 'ignored/', status: 'ignored' }]);
+      // The refusal names the work, not the setup's disposable ignored file.
+      assert.deepEqual(objectResult(refusal.details).paths, [{ path: 'tracked.txt', status: 'modified' }]);
       assert(existsSync(join(edited.path, 'ignored', 'prepared.txt')));
       assert.equal(runs(log).length, 2);
       // --discard archives the work, so the hook runs for it.
@@ -484,12 +485,14 @@ export const cases: Scenario[] = [
       const log = register(ctx, 'pre-archive', 'clean');
       for (const graft of [prepared, second, refused, worked, clean, mixed, edited]) expire(ctx, graft.result.id);
       const keptWork = work(ctx, refused.path);
-      const editedWork = [mixed, edited].map((graft) => work(ctx, graft.path));
+      // Slimming deletes the ignored file and nothing else.
+      const editedWork = [mixed, edited].map((graft) => work(ctx, graft.path).replace('\n!! ignored/', ''));
+      for (const graft of [mixed, edited]) assert(work(ctx, graft.path).includes('!! ignored/'));
 
       // A preview runs no hook, so it still reports what the hook would remove.
       const preview = retained(ctx.cli(['prune']));
       assert.deepEqual(Object.fromEntries([...preview].map(([name, item]) => [name, item.reason])),
-        { prepared: 'dirty', second: 'dirty', refused: 'dirty', worked: 'changed', clean: 'eligible', mixed: 'dirty',
+        { prepared: 'eligible', second: 'eligible', refused: 'eligible', worked: 'changed', clean: 'eligible', mixed: 'dirty',
           edited: 'dirty' });
       assert.equal(runs(log).length, 0);
       assert([...preview.values()].every((item) => !('hooks' in item)));
@@ -497,16 +500,17 @@ export const cases: Scenario[] = [
       const result = ctx.cli(['prune', '--apply']);
       const applied = retained(result);
       assert.deepEqual(Object.fromEntries([...applied].map(([name, item]) => [name, item.reason])),
-        { prepared: 'archived', second: 'archived', refused: 'hook_failed', worked: 'changed', clean: 'archived',
+        { prepared: 'deleted', second: 'deleted', refused: 'hook_failed', worked: 'changed', clean: 'deleted',
           mixed: 'dirty', edited: 'dirty' });
       assert.deepEqual(entries(applied.get('prepared')!), [ran('pre-archive', 'clean prepared')]);
       assert.deepEqual(entries(applied.get('clean')!), [ran('pre-archive', 'clean clean')]);
       assert.deepEqual(entries(applied.get('refused')!), [failed('pre-archive')]);
-      // A graft kept for its unmerged commits or a tracked change is left
-      // alone, hook unrun, with the file its setup made still there.
+      // A graft kept for its unmerged commits or a tracked change keeps them,
+      // hook unrun; only the ignored file its setup made is slimmed away.
       for (const name of ['worked', 'mixed', 'edited']) assert(!('hooks' in applied.get(name)!), name);
       assert.deepEqual([mixed, edited].map((graft) => work(ctx, graft.path)), editedWork);
-      for (const graft of [mixed, edited]) assert(existsSync(join(graft.path, 'ignored', 'prepared.txt')));
+      for (const graft of [mixed, edited]) assert(!existsSync(join(graft.path, 'ignored')));
+      for (const name of ['mixed', 'edited']) assert.equal(applied.get(name)!.slimmed, 1, name);
       assert.deepEqual(runs(log).map((item) => item.env.GIT_GRAFT_NAME).sort(), ['clean', 'prepared', 'refused', 'second']);
       for (const graft of [prepared, second, refused, worked, clean, mixed, edited]) {
         assert(!JSON.stringify(result).includes(graft.lease), 'prune disclosed a lease');
@@ -576,8 +580,8 @@ export const cases: Scenario[] = [
       const reasons = [...retained(pruned.json)].map(([name, item]) => [name, item.reason]);
       // The hook that waited was the first to run, so prune reached the
       // renewed graft after it, found the lease renewed and left it unlisted.
-      assert.deepEqual(reasons, [[renewed === 'first' ? 'second' : 'first', 'archived']]);
-      assert(existsSync(grafts.get(renewed)!.path), 'prune archived a graft renewed while a hook ran');
+      assert.deepEqual(reasons, [[renewed === 'first' ? 'second' : 'first', 'deleted']]);
+      assert(existsSync(grafts.get(renewed)!.path), 'prune deleted a graft renewed while a hook ran');
       assert.equal(ctx.cli(['status', renewed]).phase, 'ready');
       ctx.cli(['heartbeat', renewed, '--lease', grafts.get(renewed)!.lease]);
     },
@@ -586,7 +590,9 @@ export const cases: Scenario[] = [
     name: 'a post-restore hook runs once after restore reopens a graft',
     run(ctx) {
       const graft = ctx.spawn('reopened');
-      const removed = ctx.cli(['remove', 'reopened', '--lease', graft.lease]);
+      // Untracked work, so the graft is archived and restore reopens it.
+      writeFileSync(join(graft.path, 'draft.txt'), 'draft\n');
+      const removed = ctx.cli(['remove', 'reopened', '--lease', graft.lease, '--discard']);
       const log = register(ctx, 'post-restore', 'prepare');
       const restored = ctx.cli(['restore', 'reopened', '--lease', String(removed.recovery_lease)]);
       assert.deepEqual(entries(restored), [ran('post-restore', 'prepare reopened')]);
@@ -607,12 +613,21 @@ export const cases: Scenario[] = [
 
       // A failing post-restore hook is reported, and the graft is restored all the same.
       const second = ctx.spawn('second');
-      const archived = ctx.cli(['remove', 'second', '--lease', second.lease]);
+      writeFileSync(join(second.path, 'draft.txt'), 'draft\n');
+      const archived = ctx.cli(['remove', 'second', '--lease', second.lease, '--discard']);
       register(ctx, 'post-restore', 'fail');
       const again = ctx.cli(['restore', 'second', '--lease', String(archived.recovery_lease)]);
       assert.deepEqual(entries(again), [failed('post-restore')]);
       assert.equal(ctx.cli(['status', 'second']).phase, 'ready');
       ctx.cli(['heartbeat', 'second', '--lease', String(again.lease)]);
+
+      // A deleted graft is rebuilt as add builds it: post-add runs, not post-restore.
+      const gone = ctx.spawn('gone');
+      assert.equal(ctx.cli(['remove', 'gone', '--lease', gone.lease]).archived, false);
+      register(ctx, 'post-add', 'prepare');
+      const rebuilt = ctx.cli(['restore', 'gone', '--lease', gone.lease]);
+      assert.deepEqual(entries(rebuilt), [ran('post-add', 'prepare gone')]);
+      assert.equal(ctx.cli(['status', 'gone']).phase, 'ready');
     },
   },
   {
@@ -673,7 +688,8 @@ export const cases: Scenario[] = [
       const one = ctx.spawn('one');
       assert.deepEqual(entries(one.result), [ran('post-add', 'prepare one', 'setup')]);
       const two = ctx.spawn('two');
-      const archived = ctx.cli(['remove', 'two', '--lease', two.lease]);
+      writeFileSync(join(two.path, 'draft.txt'), 'draft\n');
+      const archived = ctx.cli(['remove', 'two', '--lease', two.lease, '--discard']);
       assert.deepEqual(entries(archived), [ran('pre-archive', 'clean two', 'teardown')]);
       const count = runs(log).length;
 
@@ -700,7 +716,7 @@ export const cases: Scenario[] = [
       assert.deepEqual(ctx.cli(['list']), state);
       assert.equal(runs(log).length, count);
       // A preview runs no hook, so it needs no trust.
-      assert.equal(retained(ctx.cli(['prune'])).get('one')?.reason, 'dirty');
+      assert.equal(retained(ctx.cli(['prune'])).get('one')?.reason, 'eligible');
 
       ctx.cli(['hook', 'trust']);
       const removed = ctx.cli(['remove', 'one', '--lease', one.lease]);
@@ -891,17 +907,22 @@ export const cases: Scenario[] = [
         const path = String(added.path);
         assert(!existsSync(join(path, 'ignored')));
         const owned = { name: 'quiet', lease: String(added.lease) };
-        const removed = await call(client, 'graft_remove', owned);
+        writeFileSync(join(path, 'draft.txt'), 'draft\n');
+        const removed = await call(client, 'graft_remove', { ...owned, discard: true });
         skipped('pre-archive')(entries(removed));
         assert.equal(removed.removed, true);
         const restored = await call(client, 'graft_restore', owned);
         skipped('post-restore')(entries(restored));
         assert(!existsSync(join(path, 'ignored')));
+        rmSync(join(path, 'draft.txt'));
         writeFileSync(join(path, 'feature.txt'), 'feature\n');
         commit(ctx, path, 'feature');
         const merged = await call(client, 'graft_merge', { name: 'quiet', lease: String(restored.lease) });
         skipped('pre-archive')(entries(merged));
         assert.equal(merged.removed, true);
+        // Rebuilding the merged graft is an add, so its post-add hook is skipped.
+        const rebuilt = await call(client, 'graft_restore', { name: 'quiet', lease: String(restored.lease) });
+        skipped('post-add')(entries(rebuilt));
         assert.deepEqual(count(), [0, 0, 0]);
         for (const tool of ['graft_add', 'graft_remove', 'graft_restore', 'graft_merge']) ctx.coverTool(tool);
       });
@@ -913,11 +934,13 @@ export const cases: Scenario[] = [
         const path = String(added.path);
         assert(existsSync(join(path, 'ignored', 'prepared.txt')));
         const owned = { name: 'allowed', lease: String(added.lease) };
-        const removed = await call(client, 'graft_remove', owned);
+        writeFileSync(join(path, 'draft.txt'), 'draft\n');
+        const removed = await call(client, 'graft_remove', { ...owned, discard: true });
         assert.deepEqual(entries(removed), [ran('pre-archive', 'clean allowed')]);
         const restored = await call(client, 'graft_restore', owned);
         assert.deepEqual(entries(restored), [ran('post-restore', 'prepare allowed')]);
         assert(existsSync(join(path, 'ignored', 'prepared.txt')));
+        rmSync(join(path, 'draft.txt'));
         writeFileSync(join(path, 'allowed.txt'), 'allowed\n');
         commit(ctx, path, 'allowed');
         const merged = await call(client, 'graft_merge', { name: 'allowed', lease: String(restored.lease) });

@@ -133,7 +133,7 @@ export const cases: Scenario[] = [{
     writeFileSync(join(ws.path, 'node_modules_notes.txt'), 'updated top source\n');
     writeFileSync(join(ws.path, 'vendor/bundle-notes.txt'), 'updated nested source\n');
     const result = ctx.cli(['merge', 'protected-land', '--lease', ws.lease,
-      '--commit', 'Land source with installs', '--discard-ignored']);
+      '--commit', 'Land source with installs']);
     assert.equal(ctx.git(['rev-parse', 'HEAD']), result.commit);
     assert.equal(ctx.git(['show', 'HEAD:node_modules_notes.txt']), 'updated top source');
     assert.equal(ctx.git(['show', 'HEAD:vendor/bundle-notes.txt']), 'updated nested source');
