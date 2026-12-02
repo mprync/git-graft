@@ -2173,15 +2173,36 @@ pub fn for_request(p: &Project, name: &str, request_id: &str) -> Option<Record> 
 
 /// Archives of unfinished attempts that a retry of `r`'s request replaced,
 /// each with its archive path and its own lease. The request's lease is `r`'s
-/// lease, or one of its earlier leases once `r` was restored, so every reply
-/// about the graft names them, even after the add reply was lost.
+/// lease, one of its earlier leases once `r` was restored, or a lease of the
+/// deleted graft `r` was rebuilt from, so every reply about the graft names
+/// them, even after the add reply was lost.
 fn attempts_of(records: &[Record], r: &Record) -> Vec<Value> {
-    let request =
-        |lease: &String| *lease == r.lease || r.previous.iter().any(|old| old.lease == *lease);
+    fn leases_of(r: &Record) -> impl Iterator<Item = &str> {
+        std::iter::once(r.lease.as_str()).chain(r.previous.iter().map(|old| old.lease.as_str()))
+    }
+    let mut leases: Vec<&str> = leases_of(r).collect();
+    let mut next = 0;
+    while let Some(&lease) = leases.get(next) {
+        next += 1;
+        for from in records
+            .iter()
+            .filter(|a| a.name == r.name && a.rebuilt.as_deref() == Some(lease))
+        {
+            for old in leases_of(from) {
+                if !leases.contains(&old) {
+                    leases.push(old);
+                }
+            }
+        }
+    }
     records
         .iter()
         .filter(|a| {
-            a.name == r.name && a.status.retired() && a.superseded_by.as_ref().is_some_and(request)
+            a.name == r.name
+                && a.status.retired()
+                && a.superseded_by
+                    .as_deref()
+                    .is_some_and(|lease| leases.contains(&lease))
         })
         .map(|a| json!({"archive_path": a.archive, "lease": a.lease}))
         .collect()
@@ -3005,12 +3026,13 @@ const ARCHIVES_CHECKED: &str = "archives-checked";
 /// could not be decided (its graft busy, its archive unverified, its check
 /// or deletion failed) is kept too, reported with an `error`, and the pass
 /// runs again next time; once every archive is decided it never runs again.
-/// A deletion an earlier pass left journaled is finished. Returns
+/// A deletion an earlier pass left journaled is finished. Without a graft
+/// root nothing can be checked, so nothing is decided. Returns
 /// `{name, id, path}` for each archive deleted, with `error` for each that
 /// could not be decided.
 pub(super) fn delete_merged_archives(p: &Project) -> Result<Vec<Value>> {
     let marker = p.state.join(ARCHIVES_CHECKED);
-    if exists(&marker)? {
+    if exists(&marker)? || !exists(&p.root)? {
         return Ok(Vec::new());
     }
     let mut report = Vec::new();
@@ -3127,8 +3149,12 @@ impl ArchivePurge {
 
 /// The directory Graft keeps archives in, if there is one. Like every other
 /// command, the purge refuses one that is not Graft's own directory, such as
-/// a symbolic link to another.
+/// a symbolic link to another. A project without a graft root, one that never
+/// had a graft or whose root was moved away, has none.
 fn owned_archives(p: &Project) -> Result<Option<PathBuf>> {
+    if !exists(&p.root)? {
+        return Ok(None);
+    }
     let parent = workspaces(p, false)?.join(ARCHIVES);
     if !exists(&parent)? {
         return Ok(None);
@@ -4253,6 +4279,34 @@ pub(in crate::workspace) mod tests {
             kept.archive
                 .as_ref()
                 .is_some_and(|archive| archive.is_dir())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_graft_root_fails_no_cleanup_step_and_decides_nothing() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let nothing = json!({"directories": 0, "failed": []});
+        let marker = p.state.join(ARCHIVES_CHECKED);
+        // A project that never had a graft.
+        assert!(!p.root.exists());
+        assert_eq!(delete_merged_archives(p)?, Vec::<Value>::new());
+        assert!(archives_to_purge(p, 0)?.report().is_empty());
+        assert_eq!(delete_set_aside(p)?, nothing);
+        assert!(set_aside_pending(p)?.is_empty());
+        // A renamed root: the archives in it are checked once it is back.
+        let merged = merged_archive(&f, "merged", false, &|_| Ok(()))?;
+        let aside = p.root.with_extension("aside");
+        fs::rename(&p.root, &aside)?;
+        assert_eq!(delete_merged_archives(p)?, Vec::<Value>::new());
+        assert!(archives_to_purge(p, 0)?.report().is_empty());
+        assert_eq!(delete_set_aside(p)?, nothing);
+        assert!(!marker.exists() && !p.root.exists());
+        fs::rename(&aside, &p.root)?;
+        assert_eq!(
+            delete_merged_archives(p)?,
+            [json!({"name": "merged", "id": merged.id, "path": merged.archive})]
         );
         Ok(())
     }
@@ -5988,6 +6042,38 @@ pub(in crate::workspace) mod tests {
         assert!(!retried.path.exists());
         let public = serde_json::to_value(recoverable(p)?)?;
         assert!(!serde_json::to_string(&public)?.contains(&lease));
+        Ok(())
+    }
+
+    #[test]
+    fn a_rebuilt_graft_still_names_the_archived_attempts_of_its_request() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let lease = Uuid::new_v4().to_string();
+        let reserve_again =
+            || reserve(p, "pending", Some(&lease), None, Some("agent"), Value::Null);
+        drop(reserve_again()?);
+        let mut deleted = reserve_again()?;
+        let left = archived_attempts(p, &deleted)?;
+        assert_eq!(left.len(), 1, "{left:?}");
+        let mut records = scan(p)?.records;
+        records.retain(|r| r.id != deleted.id);
+        // The graft is deleted and rebuilt, twice over.
+        let mut rebuilt = deleted.clone();
+        for _ in 0..2 {
+            let next = Uuid::new_v4().to_string();
+            deleted.status = Status::Dropped;
+            deleted.rebuilt = Some(next.clone());
+            rebuilt.id = Uuid::new_v4().to_string();
+            rebuilt.lease = next;
+            rebuilt.rebuilt = None;
+            records.push(deleted);
+            assert_eq!(attempts_of(&records, &rebuilt), left);
+            deleted = rebuilt.clone();
+        }
+        // Another graft of the same name is told nothing about them.
+        rebuilt.lease = Uuid::new_v4().to_string();
+        assert!(attempts_of(&records, &rebuilt).is_empty());
         Ok(())
     }
 
