@@ -44,7 +44,9 @@ impl Found {
 /// `merged`, the tip a merge just took (a squash merge leaves it in no
 /// branch), is not unique either. Every other ignored file is disposable,
 /// and so are the files Graft put there at `add` while unchanged. Fails
-/// while a Git operation is in progress.
+/// while a Git operation is in progress, and with `hidden_changes` while a
+/// present file is marked assume-unchanged or skip-worktree, since Git's
+/// status hides edits to it; a sparse graft's skipped files are absent.
 pub(super) fn unique_work(
     r: &Record,
     path: &Path,
@@ -277,6 +279,46 @@ mod tests {
         fs::write(r.path.join(".git").join("MERGE_HEAD"), "0\n")?;
         assert!(unique_work(&r, &r.path, &f.project.repo, None).is_err());
         assert!(discard_ignored(&f.project, &r).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn files_git_status_hides_are_refused_not_judged() -> Result<()> {
+        use crate::workspace::registry::tests::code;
+        let f = Fixture::new()?;
+        let p = &f.project;
+        for flag in ["--skip-worktree", "--assume-unchanged"] {
+            for edited in [false, true] {
+                let r = f.expired_at_base(&format!("hidden-{}-{edited}", &flag[2..6]))?;
+                git::bytes(&r.path, &["update-index", flag, "tracked"])?;
+                let before = fs::read(r.path.join("tracked"))?;
+                if edited {
+                    fs::write(r.path.join("tracked"), "hidden edit\n")?;
+                    // Git's status shows nothing for the edit.
+                    assert!(git::changes(&r.path)?.is_empty());
+                }
+                let refused = unique_work(&r, &r.path, &p.repo, None).unwrap_err();
+                assert_eq!(code(&refused), "hidden_changes", "{flag} {edited}");
+                let refused = discard_ignored(p, &r).unwrap_err();
+                assert_eq!(code(&refused), "hidden_changes", "{flag} {edited}");
+                let expected = if edited {
+                    b"hidden edit\n".to_vec()
+                } else {
+                    before
+                };
+                assert_eq!(fs::read(r.path.join("tracked"))?, expected);
+            }
+        }
+
+        // A skip-worktree file left out of the checkout, as a sparse graft
+        // has them, hides nothing.
+        let sparse = f.expired_at_base("sparse")?;
+        git::bytes(
+            &sparse.path,
+            &["update-index", "--skip-worktree", "tracked"],
+        )?;
+        fs::remove_file(sparse.path.join("tracked"))?;
+        assert!(unique_work(&sparse, &sparse.path, &p.repo, None)?.is_empty());
         Ok(())
     }
 
