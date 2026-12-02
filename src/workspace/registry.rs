@@ -2384,9 +2384,10 @@ fn begin_retirement(
                 "graft already has a retirement in progress"
             );
         }
-        None if let Keep::Nothing { seen } = keep
-            && r.status == Status::Active =>
-        {
+        None if matches!(keep, Keep::Nothing { .. }) && r.status == Status::Active => {
+            let Keep::Nothing { seen } = keep else {
+                unreachable!()
+            };
             verify_current(p, r)?;
             require_movable_git(r, &r.path)?;
             let aside = discard_path(p, r, true)?;
@@ -2495,10 +2496,15 @@ fn retirement_destination(p: &Project, r: &Record) -> Result<(PathBuf, Option<Pa
 
 /// The Git state of the graft at `path` that a commit, a new branch or tag,
 /// a stash or a checkout changes: the branch HEAD names, the commit it is
-/// at, and every ref with its target.
+/// at, every ref with its target, and every edited or untracked file that
+/// is not ignored.
 pub(super) fn git_state(path: &Path) -> Result<String> {
+    let edits: Vec<(String, Vec<u8>)> = git::edits(path)?
+        .into_iter()
+        .map(|change| (change.status, change.name))
+        .collect();
     Ok(format!(
-        "{:?} {:?}\n{}",
+        "{:?} {:?}\n{}\n{edits:?}",
         git::symbolic_ref(path, "HEAD")?,
         head_commit(path)?,
         git::text(path, &["for-each-ref", "--format=%(objectname) %(refname)"])?
@@ -3123,7 +3129,15 @@ pub(super) fn delete_merged_archives(p: &Project, apply: bool) -> Result<Vec<Val
             let verdict = if r.unmerged_head.is_some() {
                 Ok(Verdict::Keep("unmerged_work", None))
             } else {
-                workspace_lock(p, &r.name).and_then(|_lock| {
+                // A preview creates no lock file: with none, nobody holds it.
+                let lock = if apply {
+                    workspace_lock(p, &r.name).map(Some)
+                } else if exists(&state_dir(p, false)?.join("locks").join(&r.name))? {
+                    open_existing_lock(p, &r.name).map(Some)
+                } else {
+                    Ok(None)
+                };
+                lock.and_then(|_lock| {
                     let verdict = if journaled {
                         Verdict::Delete
                     } else {
@@ -5056,6 +5070,25 @@ pub(in crate::workspace) mod tests {
             assert_eq!(tests::work_in(&archive)?, work, "{name}");
             assert!(!aside(p, &kept)?.exists(), "{name}");
             assert!(!r.path.exists(), "{name}");
+        }
+        // So does a file edited or added while the graft was judged.
+        for (name, file) in [("edited", "tracked"), ("added", "new")] {
+            let r = f.expired_at_base(name)?;
+            let Keep::Nothing { seen } = nothing(p, name) else {
+                unreachable!()
+            };
+            fs::write(r.path.join(file), "late\n")?;
+            let _lock = workspace_lock(p, name)?;
+            let kept = retire(
+                p,
+                name,
+                &r.lease,
+                Status::Dropped,
+                None,
+                Keep::Nothing { seen },
+            )?;
+            let archive = kept.archive.clone().context(name)?;
+            assert_eq!(fs::read_to_string(archive.join(file))?, "late\n", "{name}");
         }
         // A stash, made while the graft was judged, keeps it too.
         let r = f.expired_at_base("stashed")?;
