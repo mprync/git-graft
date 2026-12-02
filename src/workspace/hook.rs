@@ -427,6 +427,19 @@ impl<'a> Runner<'a> {
         Ok(true)
     }
 
+    /// Release the project locks for a moment and take them again, so that
+    /// a long run lets other commands through. A failure to take them again
+    /// is an [`Unlocked`] error.
+    pub(crate) fn pause(&mut self, p: &Project) -> Result<()> {
+        if !self.released {
+            self.builds = None;
+            self.project.unlock().context("release the project lock")?;
+            self.released = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        self.resume(p).map(drop)
+    }
+
     /// Run `hooks` once `add` or `restore` has made the graft `r` usable. A
     /// failure is reported and nothing else: the graft stays. The project
     /// locks are not taken again, so the caller must have finished its work

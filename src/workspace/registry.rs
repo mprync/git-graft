@@ -267,6 +267,10 @@ pub struct Summary {
     /// For prune, the report of the `pre-archive` hook it ran for the graft.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<Value>,
+    /// For prune, how many disposable ignored paths it discarded from a
+    /// graft it kept for its work, or with a preview would discard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slimmed: Option<usize>,
 }
 
 fn summary(r: &Record, available: bool, reason: Option<&'static str>) -> Summary {
@@ -305,6 +309,7 @@ fn summary(r: &Record, available: bool, reason: Option<&'static str>) -> Summary
         error: None,
         archived_attempts: Vec::new(),
         hooks: Vec::new(),
+        slimmed: None,
     }
 }
 
@@ -2781,39 +2786,57 @@ pub fn recoverable(p: &Project) -> Result<Vec<Summary>> {
     Ok(result)
 }
 
-/// Only an idle checkout at its original local refs is eligible for expiry.
-fn prune_eligibility(r: &Record, detached: Option<usize>) -> Result<Option<&'static str>> {
+/// Why an expired graft is kept, or None when nothing in it exists anywhere
+/// else, judged from its files and refs; and whether its disposable ignored
+/// files may be slimmed away meanwhile. Ignored files never keep a graft.
+/// An operation in progress, or a file whose edits Git status hides, keeps
+/// it as `dirty`, untouched.
+fn prune_eligibility(
+    p: &Project,
+    r: &Record,
+    detached: Option<usize>,
+) -> Result<(Option<&'static str>, bool)> {
     let path = &r.path;
     if let Err(error) = check_relocation_tree(path) {
         return if is_nested_git_error(&error) {
-            Ok(Some("nested_git_metadata"))
+            Ok((Some("nested_git_metadata"), false))
         } else {
             Err(error)
         };
     }
     verify_git_location(path, detached)?;
     if has_linked_checkouts(path)? {
-        return Ok(Some("linked_checkouts"));
+        return Ok((Some("linked_checkouts"), false));
     }
     ensure_relocatable_worktree(path)?;
-    if git::check_idle(path).is_err() || !git::changes(path)?.is_empty() {
-        return Ok(Some("dirty"));
+    if git::check_idle(path).is_err() {
+        return Ok((Some("dirty"), false));
     }
-    if !unmerged_refs_at(r, &r.path)?.is_empty() {
-        return Ok(Some("changed"));
-    }
-    Ok(None)
+    let found = super::space::unique_work(r, path, &p.repo, None)?;
+    let reason = [
+        "nested_git_metadata",
+        "linked_checkouts",
+        "dirty",
+        "changed",
+    ]
+    .into_iter()
+    .find(|reason| found.iter().any(|found| found.reason == *reason));
+    Ok((reason, matches!(reason, Some("dirty" | "changed"))))
 }
 
-/// Whether the only thing keeping an expired graft from being archived could
-/// be the `pre-archive` hook's to remove: untracked or ignored files, with no
-/// operation in progress, no change to a tracked file and no unmerged ref.
-fn hook_may_clear(r: &Record) -> Result<bool> {
+/// Whether the only thing keeping an expired graft from being deleted could
+/// be the `pre-archive` hook's to remove: untracked files, with no operation
+/// in progress, no change to a tracked file and no ref no primary branch
+/// contains.
+fn hook_may_clear(p: &Project, r: &Record) -> Result<bool> {
     Ok(git::check_idle(&r.path).is_ok()
         && git::changes(&r.path)?
             .iter()
             .all(|change| change.status == "??" || change.status == "!!")
-        && unmerged_refs_at(r, &r.path)?.is_empty())
+        && unmerged_refs_at(r, &r.path)?.iter().all(|(_, oid)| {
+            oid.as_deref()
+                .is_some_and(|oid| in_primary_branches(&p.repo, oid))
+        }))
 }
 
 /// Every way the graft's refs differ from how it was created: commits on its
@@ -2943,11 +2966,112 @@ fn open_existing_lock(p: &Project, name: &str) -> Result<WorkspaceLock> {
     try_lock(open_exclusive(&lock, name)?, name)
 }
 
-/// What prune calls before it archives a graft: runs the project's
-/// `pre-archive` hooks for the graft and returns their reports, none when no
-/// hook is configured. It may release the project lock while the hooks run,
-/// and holds it again when it returns.
-pub(super) type PreArchive<'a> = &'a mut dyn FnMut(&Record) -> Result<Vec<Value>>;
+/// What prune calls while it goes through the expired grafts.
+pub(super) trait PruneHost {
+    /// Before prune deletes a graft: run the project's `pre-archive` hooks
+    /// for the graft and return their reports, none when no hook is
+    /// configured, each `skipped` when the caller may not run hooks. It may
+    /// release the project lock while the hooks run, and holds it again when
+    /// it returns.
+    fn pre_archive(&mut self, r: &Record) -> Result<Vec<Value>>;
+
+    /// After each graft: returns whether the project lock was released
+    /// meanwhile, so prune reads the records again.
+    fn between(&mut self) -> Result<bool>;
+}
+
+/// A test's prune host: a closure as the `pre-archive` hook, and the project
+/// lock held throughout.
+#[cfg(test)]
+impl<F: FnMut(&Record) -> Result<Vec<Value>>> PruneHost for F {
+    fn pre_archive(&mut self, r: &Record) -> Result<Vec<Value>> {
+        self(r)
+    }
+
+    fn between(&mut self) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+/// The file whose presence says the archives a project had before Graft
+/// deleted merged grafts were checked, by [`delete_merged_archives`].
+const ARCHIVES_CHECKED: &str = "archives-checked";
+
+/// Delete, once per project, the archives merges made before Graft deleted
+/// merged grafts, where nothing in them exists anywhere else: each landed
+/// graft's archive with no `unmerged_head`, judged with the merge's tip as
+/// merged. Its record stays, with its archive time, so it still expires and
+/// can be rebuilt meanwhile. A graft that is busy, or whose archive cannot
+/// be checked or deleted, is kept; the check runs again next time unless
+/// every graft could be decided. A deletion an earlier pass left journaled
+/// is finished. Returns `{name, id, path}` for each archive deleted.
+pub(super) fn delete_merged_archives(p: &Project) -> Result<Vec<Value>> {
+    let marker = p.state.join(ARCHIVES_CHECKED);
+    if exists(&marker)? {
+        return Ok(Vec::new());
+    }
+    let mut deleted = Vec::new();
+    let mut decided = true;
+    if owned_archives(p)?.is_some() {
+        for mut r in records(p)? {
+            let journaled = match &r.transition {
+                None => false,
+                Some(Transition::Discard {
+                    status: Status::Landed,
+                }) => true,
+                Some(_) => continue,
+            };
+            if r.status != Status::Landed
+                || r.archive.is_none()
+                || r.unmerged_head.is_some()
+                || r.plan.is_none()
+            {
+                continue;
+            }
+            let _lock = match workspace_lock(p, &r.name) {
+                Ok(lock) => lock,
+                Err(_) => {
+                    decided = false;
+                    continue;
+                }
+            };
+            match delete_merged_archive(p, &mut r, journaled) {
+                Ok(Some(path)) => {
+                    deleted.push(json!({"name": r.name, "id": r.id, "path": path}));
+                }
+                Ok(None) => {}
+                Err(_) => decided = false,
+            }
+        }
+    }
+    if decided {
+        crate::registry::atomic(&marker, now().to_string().as_bytes())?;
+    }
+    Ok(deleted)
+}
+
+/// Delete the archive of the landed graft `r` if nothing in it exists
+/// anywhere else, or finish its `journaled` deletion, and return the path it
+/// had. None when it is kept: its archive is not verified as the graft's, or
+/// holds work. The caller holds the graft's lock.
+fn delete_merged_archive(p: &Project, r: &mut Record, journaled: bool) -> Result<Option<PathBuf>> {
+    let archive = recorded_archive(p, r)?;
+    if !journaled {
+        let tip = r.plan.as_ref().map(|plan| plan.tip.clone());
+        let unique = verify_checkout(p, r, &archive)
+            .and_then(|()| super::space::unique_work(r, &archive, &p.repo, tip.as_deref()));
+        // What cannot be checked counts as unique, and expires with its age.
+        if !unique.is_ok_and(|found| found.is_empty()) || exists(&discard_path(p, r, false)?)? {
+            return Ok(None);
+        }
+        r.transition = Some(Transition::Discard {
+            status: Status::Landed,
+        });
+        persist(p, r)?;
+    }
+    resume(p, r)?;
+    Ok(Some(archive))
+}
 
 /// The prefix an archive's directory takes while `prune --purge-archives`
 /// deletes it, so an interrupted deletion is finished by the next one.
@@ -3251,7 +3375,7 @@ fn remove_tree(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 pub fn prune(p: &Project, apply: bool) -> Result<Vec<Summary>> {
-    prune_with(p, apply, &mut |_| Ok(Vec::new()))
+    prune_with(p, apply, &mut |_: &Record| Ok(Vec::new()))
 }
 
 /// The archives `prune --purge-archives DAYS` finds and, with `apply`,
@@ -3268,14 +3392,15 @@ pub fn purge_archived(p: &Project, days: u64, apply: bool) -> Result<Vec<Value>>
     Ok(purged)
 }
 
-/// Archive eligible expired workspaces. Archives, foreign paths and refs are
-/// retained. A preview performs the same eligibility checks without writing,
-/// and never calls `pre_archive`. An error on one graft is reported on that
-/// graft, and prune goes on.
+/// Delete expired grafts with nothing unique, and slim those kept for their
+/// work down to it. Archives, foreign paths and refs are retained. A preview
+/// performs the same checks without writing, and never calls the host's
+/// `pre_archive`. An error on one graft is reported on that graft, and prune
+/// goes on.
 pub(super) fn prune_with(
     p: &Project,
     apply: bool,
-    pre_archive: PreArchive<'_>,
+    host: &mut dyn PruneHost,
 ) -> Result<Vec<Summary>> {
     let mut result = Vec::new();
     let mut records = scan(p)?.records;
@@ -3288,9 +3413,11 @@ pub(super) fn prune_with(
             continue;
         }
         let mut hooks = Vec::new();
-        let mut entry = match prune_one(p, &mut r, apply, pre_archive, &mut hooks) {
+        let mut slimmed = None;
+        let mut entry = match prune_one(p, &mut r, apply, host, &mut hooks, &mut slimmed) {
             Ok((reason, available, error)) => Summary {
                 error,
+                slimmed,
                 ..summary(&r, available, Some(reason))
             },
             // Without the project lock, prune must not go on to other grafts.
@@ -3300,10 +3427,10 @@ pub(super) fn prune_with(
                 ..summary(&r, false, Some("error"))
             },
         };
-        if !hooks.is_empty() {
-            // The project lock may have been released while the hook ran.
-            // Other grafts can have been renewed, archived or changed since,
-            // so judge each of the rest by its record as it is now.
+        // The project lock may have been released while a hook ran or
+        // between grafts. Other grafts can have been renewed, retired or
+        // changed since, so judge each of the rest by its record as it is now.
+        if host.between()? || !hooks.is_empty() {
             records = scan(p)?.records;
         }
         entry.archived_attempts = attempts_of(&records, &r);
@@ -3313,20 +3440,24 @@ pub(super) fn prune_with(
     Ok(result)
 }
 
-/// Whether an expired graft may be archived, judged from its files and refs.
-fn eligibility(r: &Record, detached: Option<usize>) -> Option<&'static str> {
-    prune_eligibility(r, detached).unwrap_or(Some("git_state_unverified"))
+/// Why an expired graft is kept, if it is, and whether it may be slimmed,
+/// judged from its files and refs.
+fn eligibility(p: &Project, r: &Record, detached: Option<usize>) -> (Option<&'static str>, bool) {
+    prune_eligibility(p, r, detached).unwrap_or((Some("git_state_unverified"), false))
 }
 
 /// The prune reason for one expired graft, whether it is available, and why
-/// its checkout could not be verified when it is missing or replaced. The
-/// report of a `pre-archive` hook run for the graft is added to `hooks`.
+/// its checkout could not be verified when it is missing or replaced, or
+/// could not be slimmed. The report of a `pre-archive` hook run for the
+/// graft is added to `hooks`, and for a graft kept for its work, how many
+/// ignored paths were or would be discarded is set in `slimmed`.
 fn prune_one(
     p: &Project,
     r: &mut Record,
     apply: bool,
-    pre_archive: PreArchive<'_>,
+    host: &mut dyn PruneHost,
     hooks: &mut Vec<Value>,
+    slimmed: &mut Option<usize>,
 ) -> Result<(&'static str, bool, Option<String>)> {
     if apply && r.retiring_to() == Some(Status::Dropped) {
         let _lock = open_existing_lock(p, &r.name)?;
@@ -3344,6 +3475,7 @@ fn prune_one(
     let endpoint =
         registered_path(p, &r.name, &r.path).and_then(|()| verify_endpoint(p, r, &r.path));
     let available = endpoint.is_ok();
+    let mut unslimmed = None;
     let unverified = endpoint.as_ref().err().map(|error| format!("{error:#}"));
     let reason = if r.locked.is_some() {
         "locked"
@@ -3356,44 +3488,66 @@ fn prune_one(
             Ok(_lock) => {
                 let root = workspaces(p, false)?;
                 let archives = root.join(ARCHIVES);
-                let archive = if exists(&archives)? {
-                    archive_path(p, r, false)?
+                // Where a deletion sets the graft aside first.
+                let aside = if exists(&archives)? {
+                    discard_path(p, r, false)?
                 } else {
                     archives
                 };
-                if !same_filesystem(&r.path, &archive)? {
+                if !same_filesystem(&r.path, &aside)? {
                     "different_filesystem"
-                } else if exists(&archive)? {
+                } else if exists(&aside)? {
                     "archive_occupied"
                 } else {
-                    let mut reason = eligibility(r, endpoint?);
-                    // The hook runs for a graft prune would archive, and for
-                    // one kept back only by untracked or ignored files, which
-                    // may be the hook's own to remove. A graft kept for
-                    // changes to tracked files, an operation in progress, its
-                    // commits, refs or stash is left as it is, hook unrun.
+                    let (mut reason, mut slim) = eligibility(p, r, endpoint?);
+                    // The hook runs for a graft prune would delete, and for
+                    // one kept back only by untracked files, which may be the
+                    // hook's own to remove. A graft kept for changes to
+                    // tracked files, an operation in progress, its commits,
+                    // refs or stash is left as it is, hook unrun.
                     if apply
                         && (reason.is_none()
-                            || reason == Some("dirty") && hook_may_clear(r).unwrap_or(false))
+                            || reason == Some("dirty") && hook_may_clear(p, r).unwrap_or(false))
                     {
-                        let entries = pre_archive(r)?;
+                        let entries = host.pre_archive(r)?;
                         if !entries.is_empty() {
                             let failed = entries.iter().any(|entry| entry["status"] == "failed");
+                            let skipped = entries.iter().any(|entry| entry["status"] == "skipped");
                             hooks.extend(entries);
-                            reason = if failed {
-                                Some("hook_failed")
+                            (reason, slim) = if failed {
+                                (Some("hook_failed"), false)
+                            } else if skipped {
+                                // A hook that did not run may have had
+                                // something to save first: keep the graft
+                                // as it is.
+                                (Some("hooks_not_run"), false)
                             } else {
                                 // The hooks had the graft to themselves; check
                                 // again that it is still the checkout Graft created.
-                                eligibility(r, verify_endpoint(p, r, &r.path)?)
+                                eligibility(p, r, verify_endpoint(p, r, &r.path)?)
                             };
+                        }
+                    }
+                    // A graft kept for its work loses only its disposable
+                    // ignored files, and keeps its lease. Slimming runs no hook.
+                    if slim {
+                        let discarded = if apply {
+                            super::space::discard_ignored(p, r)
+                        } else {
+                            super::space::disposable_ignored(r, &r.path).map(|found| found.len())
+                        };
+                        match discarded {
+                            Ok(count) => *slimmed = Some(count),
+                            Err(error) => {
+                                unslimmed = Some(format!("{error:#}"));
+                            }
                         }
                     }
                     match reason {
                         Some(reason) => reason,
                         None if apply => {
-                            begin_retirement(p, r, Status::Dropped, None, Keep::Archive)?;
-                            "archived"
+                            begin_retirement(p, r, Status::Dropped, None, Keep::Nothing)?;
+                            "deleted"
                         }
                         None => "eligible",
                     }
@@ -3403,7 +3557,7 @@ fn prune_one(
             Err(error) => return Err(error),
         }
     };
-    Ok((reason, available && !r.status.retired(), None))
+    Ok((reason, available && !r.status.retired(), unslimmed))
 }
 
 #[cfg(test)]
@@ -3600,7 +3754,7 @@ pub(in crate::workspace) mod tests {
             ("commit", "changed"),
             ("detached", "changed"),
             ("gitbusy", "dirty"),
-            ("ignored", "dirty"),
+            ("ignored", "eligible"),
             ("locked", "locked"),
             ("staged", "dirty"),
             ("stash", "changed"),
@@ -3617,10 +3771,16 @@ pub(in crate::workspace) mod tests {
                 .collect();
             let mut wanted = expected.to_vec();
             if apply {
-                wanted[2].1 = "archived";
+                // Ignored build output is not work: the graft goes.
+                wanted[2].1 = "deleted";
+                wanted[6].1 = "deleted";
             }
             assert_eq!(reasons, wanted);
             for (r, before) in &cases {
+                if apply && r.name == "ignored" {
+                    assert!(!r.path.exists());
+                    continue;
+                }
                 assert_eq!(&work_in(&r.path)?, before, "prune changed {}", r.name);
                 assert!(authenticate(p, &r.name, &r.lease).is_ok());
             }
@@ -3643,6 +3803,242 @@ pub(in crate::workspace) mod tests {
             assert!(!format!("{error:#}").contains(&r.lease));
         }
         require_merged(&load(p, "busy")?, &p.repo)?;
+        Ok(())
+    }
+
+    /// Ignore `build/` in graft `r` and fill it with build output.
+    fn build_output(r: &Record) -> Result<()> {
+        fs::create_dir_all(r.path.join(".git/info"))?;
+        fs::write(r.path.join(".git/info/exclude"), "build/\n")?;
+        fs::create_dir(r.path.join("build"))?;
+        fs::write(r.path.join("build/output"), "build output")?;
+        Ok(())
+    }
+
+    fn refs(path: &Path) -> Result<String> {
+        git::text(path, &["for-each-ref", "--format=%(refname) %(objectname)"])
+    }
+
+    #[test]
+    fn prune_slims_expired_grafts_that_hold_work_and_keeps_their_lease() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let r = f.expired_at_base("worked")?;
+        fs::write(r.path.join("tracked"), "unmerged\n")?;
+        git::bytes(&r.path, &["commit", "-qam", "unmerged"])?;
+        build_output(&r)?;
+        let (refs_before, head) = (refs(&r.path)?, git::oid(&r.path, "HEAD")?);
+
+        let preview = prune(p, false)?;
+        assert_eq!(
+            (preview[0].reason, preview[0].slimmed),
+            (Some("changed"), Some(1))
+        );
+        assert!(r.path.join("build/output").exists());
+
+        let applied = prune(p, true)?;
+        assert_eq!(
+            (applied[0].reason, applied[0].slimmed),
+            (Some("changed"), Some(1))
+        );
+        assert!(!r.path.join("build").exists());
+        assert_eq!(refs(&r.path)?, refs_before);
+        assert_eq!(git::oid(&r.path, "HEAD")?, head);
+        assert_eq!(git::text(&r.path, &["status", "--porcelain"])?, "");
+        let kept = authenticate(p, &r.name, &r.lease)?;
+        assert_eq!(kept.status, Status::Active);
+        // Nothing is left to slim.
+        assert_eq!(prune(p, true)?[0].slimmed, Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn prune_deletes_grafts_whose_commits_a_primary_branch_contains() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let r = f.expired_at_base("merged-elsewhere")?;
+        fs::write(r.path.join("tracked"), "merged by Git\n")?;
+        git::bytes(&r.path, &["commit", "-qam", "merged by Git"])?;
+        let tip = git::oid(&r.path, "HEAD")?;
+        assert_eq!(prune(p, false)?[0].reason, Some("changed"));
+        let source = r.path.to_str().context("graft path")?;
+        git::bytes(&p.repo, &["fetch", "-q", source, "agent:merged-elsewhere"])?;
+
+        let preview = prune(p, false)?;
+        assert_eq!(
+            (preview[0].reason, preview[0].slimmed),
+            (Some("eligible"), None)
+        );
+        let applied = prune(p, true)?;
+        assert_eq!(
+            (applied[0].reason, applied[0].slimmed),
+            (Some("deleted"), None)
+        );
+        assert!(!r.path.exists());
+        let deleted = load_retired(p, &r.name, &r.lease)?;
+        assert_eq!(
+            (deleted.status, deleted.archive, deleted.head),
+            (Status::Dropped, None, Some(tip))
+        );
+        assert!(deleted.archived.is_some());
+        Ok(())
+    }
+
+    /// A prune host that may not run hooks, as an MCP host without
+    /// `--allow-exec`: each `pre-archive` hook is reported skipped.
+    struct SkippingHost(Vec<String>);
+
+    impl PruneHost for SkippingHost {
+        fn pre_archive(&mut self, r: &Record) -> Result<Vec<Value>> {
+            self.0.push(r.name.clone());
+            Ok(vec![json!({"event": "pre-archive", "status": "skipped"})])
+        }
+
+        fn between(&mut self) -> Result<bool> {
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn skipped_hooks_keep_the_graft_untouched() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let built = f.expired_at_base("built")?;
+        build_output(&built)?;
+        let littered = f.expired_at_base("littered")?;
+        build_output(&littered)?;
+        fs::write(littered.path.join("made-by-setup"), "the hook's to remove")?;
+        let worked = f.expired_at_base("worked")?;
+        git::bytes(
+            &worked.path,
+            &["commit", "-q", "--allow-empty", "-m", "work"],
+        )?;
+        build_output(&worked)?;
+        let before = [work_in(&built.path)?, work_in(&littered.path)?];
+
+        let mut host = SkippingHost(Vec::new());
+        let applied = prune_with(p, true, &mut host)?;
+        let reasons: Vec<_> = applied
+            .iter()
+            .map(|s| (s.name.as_str(), s.reason.unwrap_or_default(), s.slimmed))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("built", "hooks_not_run", None),
+                ("littered", "hooks_not_run", None),
+                // Slimming runs no hook, so a graft kept for its commits is
+                // slimmed whatever the hooks.
+                ("worked", "changed", Some(1)),
+            ]
+        );
+        assert_eq!(host.0, ["built", "littered"]);
+        assert_eq!([work_in(&built.path)?, work_in(&littered.path)?], before);
+        assert!(built.path.join("build/output").exists());
+        assert!(!worked.path.join("build").exists());
+        for r in [&built, &littered, &worked] {
+            assert_eq!(authenticate(p, &r.name, &r.lease)?.status, Status::Active);
+        }
+        Ok(())
+    }
+
+    /// A prune host that renews graft `renew` between grafts, as another
+    /// command could while the project lock was released.
+    struct RenewingHost<'a> {
+        p: &'a Project,
+        renew: &'a str,
+    }
+
+    impl PruneHost for RenewingHost<'_> {
+        fn pre_archive(&mut self, _: &Record) -> Result<Vec<Value>> {
+            Ok(Vec::new())
+        }
+
+        fn between(&mut self) -> Result<bool> {
+            let mut r = load(self.p, self.renew)?;
+            r.heartbeat = now();
+            persist(self.p, &r)?;
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn prune_reads_records_again_once_the_host_released_the_lock() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let first = f.expired_at_base("a-first")?;
+        let renewed = f.expired_at_base("b-renewed")?;
+        let applied = prune_with(
+            p,
+            true,
+            &mut RenewingHost {
+                p,
+                renew: "b-renewed",
+            },
+        )?;
+        let names: Vec<_> = applied.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["a-first"]);
+        assert!(!first.path.exists() && renewed.path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn landed_archives_with_nothing_unique_are_deleted_once() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let merge = |name: &str, setup: &dyn Fn(&Path) -> Result<()>| -> Result<Record> {
+            let mut r = f.expired_at_base(name)?;
+            fs::write(r.path.join("tracked"), format!("{name}\n"))?;
+            git::bytes(&r.path, &["commit", "-qam", name])?;
+            build_output(&r)?;
+            setup(&r.path)?;
+            // A squash merge leaves the graft's tip in no primary branch.
+            let tip = git::oid(&r.path, "HEAD")?;
+            r.plan = Some(Plan {
+                target: "main".into(),
+                old: tip.clone(),
+                new: tip.clone(),
+                tip,
+            });
+            save(p, &r)?;
+            let _lock = workspace_lock(p, &r.name)?;
+            retire(p, &r.name, &r.lease, Status::Landed, None, Keep::Archive)
+        };
+        let merged = merge("merged", &|_| Ok(()))?;
+        let stashed = merge("stashed", &|path| {
+            fs::write(path.join("tracked"), "stashed edit\n")?;
+            git::bytes(path, &["stash", "push", "-q"])?;
+            Ok(())
+        })?;
+        let tip = merged.plan.as_ref().context("plan")?.tip.clone();
+        let (merged_archive, stashed_archive) = (
+            merged.archive.clone().context("archive")?,
+            stashed.archive.clone().context("archive")?,
+        );
+        let marker = p.state.join("archives-checked");
+        assert!(!marker.exists());
+
+        let report = delete_merged_archives(p)?;
+        assert_eq!(
+            report,
+            [json!({"name": "merged", "id": merged.id, "path": merged_archive})]
+        );
+        let deleted = load_retired(p, &merged.name, &merged.lease)?;
+        assert_eq!(
+            (
+                deleted.status,
+                deleted.archive,
+                deleted.archived,
+                deleted.head
+            ),
+            (Status::Landed, None, merged.archived, Some(tip))
+        );
+        assert!(!merged_archive.exists());
+        let kept = load_retired(p, &stashed.name, &stashed.lease)?;
+        assert_eq!(kept.archive.as_ref(), Some(&stashed_archive));
+        assert!(stashed_archive.join("build/output").exists());
+        assert!(marker.is_file());
+        assert_eq!(delete_merged_archives(p)?, Vec::<Value>::new());
         Ok(())
     }
 
@@ -3679,8 +4075,9 @@ pub(in crate::workspace) mod tests {
         let broken = f.expired_at_base("b-broken")?;
         let occupied = f.expired_at_base("c-occupied")?;
         let last = f.expired_at_base("d-last")?;
-        // A foreign directory already holds this graft's archive slot.
-        let slot = archive_path(p, &occupied, true)?;
+        // A foreign directory already holds the place this graft's deletion
+        // sets it aside at.
+        let slot = aside(p, &occupied)?;
         fs::create_dir(&slot)?;
         fs::write(slot.join("foreign"), "keep")?;
         // The graft lock is not a file, so prune cannot check this graft.
@@ -3697,10 +4094,10 @@ pub(in crate::workspace) mod tests {
         assert_eq!(
             reasons,
             [
-                ("a-first", "archived"),
+                ("a-first", "deleted"),
                 ("b-broken", "error"),
                 ("c-occupied", "archive_occupied"),
-                ("d-last", "archived"),
+                ("d-last", "deleted"),
             ]
         );
         assert!(
@@ -3741,18 +4138,18 @@ pub(in crate::workspace) mod tests {
         let named = damaged.iter().find(|d| d.file == invalid_file).unwrap();
         assert_eq!(named.name.as_deref(), Some("invalid"));
 
-        // Other grafts keep working: list, prune, archive and restore.
+        // Other grafts keep working: list and prune.
         let listed: Vec<_> = list(p)?.into_iter().map(|s| s.name).collect();
         assert_eq!(listed, ["healthy"]);
         let pruned = prune(p, true)?;
         assert_eq!(pruned.len(), 1);
         assert_eq!(pruned[0].name, "healthy");
-        assert_eq!(pruned[0].reason, Some("archived"));
+        assert_eq!(pruned[0].reason, Some("deleted"));
         assert!(torn.path.exists() && invalid.path.exists());
-        // Every usable graft is archived, yet caches stay while a damaged
+        // Every usable graft is deleted, yet caches stay while a damaged
         // record might still use them.
         assert!(has_live(p)?);
-        restore(p, "healthy", &healthy.lease)?;
+        assert_eq!(load_retired(p, "healthy", &healthy.lease)?.archive, None);
         let other = f.expired_at_base("other")?;
         assert!(authenticate(p, &other.name, &other.lease).is_ok());
 
@@ -3786,7 +4183,10 @@ pub(in crate::workspace) mod tests {
             code(&authenticate(p, "impostor", &other.lease).unwrap_err()),
             "record_damaged"
         );
-        assert!(authenticate(p, "healthy", &load(p, "healthy")?.lease).is_ok());
+        assert_eq!(
+            code(&authenticate(p, "healthy", &healthy.lease).unwrap_err()),
+            "graft_archived"
+        );
         assert!(other.path.exists());
         Ok(())
     }
@@ -3878,16 +4278,18 @@ pub(in crate::workspace) mod tests {
         found.sort_unstable();
         assert_eq!(found, ["back", "old"]);
 
-        // Prune archives the expired graft, and another command restores one
+        // Prune deletes the expired graft, and another command restores one
         // the purge found, before the purge deletes anything.
-        assert_eq!(prune(p, true)?[0].reason, Some("archived"));
-        let idle = load_retired(p, &idle.name, &idle.lease)?;
+        assert_eq!(prune(p, true)?[0].reason, Some("deleted"));
         restore(p, &back.name, &back.lease)?;
         let mut purged = Vec::new();
         purge_archives(p, &purge, &mut purged)?;
         assert_eq!(names(&purged), ["old"]);
         assert!(!old.archive.unwrap().exists());
-        assert!(idle.archive.unwrap().is_dir());
+        assert_eq!(
+            load_retired(p, &idle.name, &idle.lease)?.status,
+            Status::Dropped
+        );
         assert_eq!(load(p, &back.name)?.status, Status::Active);
         Ok(())
     }
@@ -4020,7 +4422,11 @@ pub(in crate::workspace) mod tests {
         let f = Fixture::new()?;
         let p = &f.project;
         let r = f.expired_at_base("idle")?;
-        assert_eq!(prune(p, true)?[0].reason, Some("archived"));
+        fs::write(r.path.join("notes"), "work found nowhere else")?;
+        {
+            let _lock = workspace_lock(p, &r.name)?;
+            retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Archive)?;
+        }
         let error = authenticate(p, &r.name, &r.lease).unwrap_err();
         let reported = crate::api::error_json(&error);
         assert_eq!(reported["code"], "graft_archived");
@@ -5191,8 +5597,8 @@ pub(in crate::workspace) mod tests {
         assert_eq!(
             reasons(&applied),
             [
-                own("clean", "archived", 1),
-                own("littered", "archived", 1),
+                own("clean", "deleted", 1),
+                own("littered", "deleted", 1),
                 own("refused", "hook_failed", 2),
                 own("worked", "changed", 0),
             ]
@@ -5206,7 +5612,7 @@ pub(in crate::workspace) mod tests {
 
         // Prune stops at once when the project lock could not be taken again.
         let again = f.expired_at_base("again")?;
-        let stopped = prune_with(p, true, &mut |_| {
+        let stopped = prune_with(p, true, &mut |_: &Record| {
             Err(anyhow::anyhow!("lock failed").context(super::super::hook::Unlocked))
         });
         assert!(stopped.is_err_and(|error| error.is::<super::super::hook::Unlocked>()));
@@ -5259,7 +5665,7 @@ pub(in crate::workspace) mod tests {
             [
                 own("busy", "dirty", 0),
                 own("edited", "dirty", 0),
-                own("littered", "archived", 1),
+                own("littered", "deleted", 1),
                 own("mixed", "dirty", 0),
                 own("staged", "dirty", 0),
             ]
@@ -5296,13 +5702,11 @@ pub(in crate::workspace) mod tests {
         assert!(clean.path.exists());
         assert!(!workspaces(p, false)?.join(ARCHIVES).exists());
         let applied = prune(p, true)?;
-        assert_eq!(applied[0].reason, Some("archived"));
+        assert_eq!(applied[0].reason, Some("deleted"));
         assert!(!clean.path.exists());
         assert!(dirty.path.join("private").exists() && replaced.path.join("foreign").exists());
-        assert_eq!(
-            restore(p, &clean.name, &clean.lease)?.status,
-            Status::Active
-        );
+        let deleted = load_retired(p, &clean.name, &clean.lease)?;
+        assert_eq!((deleted.status, deleted.archive), (Status::Dropped, None));
         Ok(())
     }
 

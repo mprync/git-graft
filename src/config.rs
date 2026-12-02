@@ -42,8 +42,6 @@ pub(crate) const LOCAL: &str = ".graftconfig.local";
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_NAME_BYTES: usize = 64;
 /// How many days a retired graft is kept when no file sets `recovery_days`.
-// Nothing expires a graft yet; remove this allowance with the first caller.
-#[allow(dead_code)]
 pub(crate) const DEFAULT_RECOVERY_DAYS: u64 = 7;
 const MAX_RECOVERY_DAYS: u64 = 3650;
 /// Whether Graft checks who owns a configuration file above the checkout.
@@ -253,8 +251,6 @@ impl Config {
 
     /// How many days a retired graft is kept before cleanup may delete it;
     /// 0 lets the next cleanup do so.
-    // Nothing expires a graft yet; remove this allowance with the first caller.
-    #[allow(dead_code)]
     pub(crate) fn recovery_days(&self) -> u64 {
         self.recovery.unwrap_or(DEFAULT_RECOVERY_DAYS)
     }

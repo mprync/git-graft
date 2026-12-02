@@ -1,4 +1,5 @@
 //! Graft creation, inspection, integration and recoverable retirement.
+pub(crate) mod cleanup;
 pub(crate) mod hook;
 mod land;
 mod links;
@@ -1314,89 +1315,7 @@ pub(crate) fn run_found(
         Command::Repair { workspace: a, path } => {
             return Ok(summary(&registry::repair(p, &a.name, &a.lease, path)?));
         }
-        Command::Gc(a) => {
-            let mut hooks = hook::Runner::new(hooks, &lock, builds);
-            // Refuse before archiving anything when the pre-archive hooks
-            // need trust they do not have.
-            if a.apply {
-                hooks.hooks(p, hook::Event::PreArchive)?;
-            }
-            // The archives to purge are found before prune archives
-            // anything, so it never purges a graft it has just archived.
-            let purge = a
-                .purge_archives
-                .map(|days| registry::archives_to_purge(p, days))
-                .transpose()?;
-            let retained = registry::prune_with(p, a.apply, &mut |r| hooks.before_prune(p, r))?;
-            let archived: Vec<PathBuf> = retained
-                .iter()
-                .filter(|r| r.reason == Some("archived"))
-                .map(|r| r.path.clone())
-                .collect();
-            let cache = if !a.purge_cache {
-                json!({"requested":false,"purged":false})
-            } else {
-                engine::gc::purge_caches(p, a.apply)?
-            };
-            let mut failed = None;
-            let archives = match purge {
-                None => json!({"requested": false, "purged": []}),
-                Some(purge) => {
-                    let mut archives = json!({
-                        "requested": true,
-                        "older_than_days": purge.days(),
-                        "purged": purge.report(),
-                    });
-                    if a.apply {
-                        let mut purged = Vec::new();
-                        failed = registry::purge_archives(p, &purge, &mut purged).err();
-                        archives["purged"] = json!(purged);
-                    }
-                    archives
-                }
-            };
-            let mut pruned =
-                json!({"applied":a.apply,"retained":retained,"cache":cache,"archives":archives});
-            with_damaged(p, &mut pruned)?;
-            // Links are pointed back under the lock of the project that
-            // keeps the turn, so this one's locks are released first.
-            drop(hooks);
-            drop(lock);
-            links::point_back(&p.repo, archived.iter());
-            // What was purged or deleted was only set aside under the lock;
-            // the trees are deleted now, without it.
-            if a.apply {
-                let deleted =
-                    registry::delete_set_aside(p).and_then(|report| {
-                        match report["failed"]
-                            .as_array()
-                            .and_then(|failed| failed.first())
-                        {
-                            Some(first) => Err(anyhow::anyhow!(
-                                "could not delete {}: {}",
-                                first["path"],
-                                first["error"].as_str().unwrap_or_default()
-                            )),
-                            None => Ok(()),
-                        }
-                    });
-                if failed.is_none() {
-                    failed = deleted.err();
-                }
-            }
-            // Prune has archived grafts by now, so a purge that fails carries
-            // the whole reply, with the archives it did delete.
-            if let Some(error) = failed {
-                return Err(api::fault(
-                    "purge_failed",
-                    format!(
-                        "The purge of archives did not complete: {error:#}. details has the prune reply, and details.archives.purged lists the archives deleted before the failure"
-                    ),
-                    pruned,
-                ));
-            }
-            return Ok(pruned);
-        }
+        Command::Gc(a) => return cleanup::prune(p, a, &lock, builds, hooks),
         Command::Env(a) => {
             let r = registry::load(p, &a.name)?;
             registry::verify(p, &r)?;

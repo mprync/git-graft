@@ -141,7 +141,7 @@ export const cases: Scenario[] = [
     },
   },
   {
-    name: 'prune refuses untracked ignored and unmerged work',
+    name: 'remove refuses untracked and unmerged work, and prune deletes ignored build output',
     run(ctx) {
       const w = ctx.spawn('agent');
       writeFileSync(join(w.path, 'untracked'), 'keep');
@@ -153,6 +153,16 @@ export const cases: Scenario[] = [
       ctx.fail(['remove', 'agent', '--lease', w.lease]);
       assert.equal(ctx.git(['show', 'HEAD:tracked.txt'], w.path), 'committed');
       drop(ctx, 'agent', w.lease, '--discard');
+      // Ignored build output is not work: an expired graft holding only it goes.
+      const built = ctx.spawn('built');
+      mkdirSync(join(built.path, '.git', 'info'), { recursive: true });
+      writeFileSync(join(built.path, '.git', 'info', 'exclude'), 'build/\n');
+      mkdirSync(join(built.path, 'build'));
+      writeFileSync(join(built.path, 'build', 'output'), 'build output');
+      expire(ctx, built.result.id);
+      assert.equal(reasons(ctx.cli(['prune'])).built, 'eligible');
+      assert.equal(reasons(ctx.cli(['prune', '--apply'])).built, 'deleted');
+      assert.equal(existsSync(built.path), false);
     },
   },
   {
@@ -728,7 +738,7 @@ export const cases: Scenario[] = [
 
       // Without the option nothing is said about archives; a larger age finds none.
       const plain = ctx.cli(['prune']);
-      assert.deepEqual(plain.archives, { requested: false, purged: [] });
+      assert.deepEqual(plain.archives, { requested: false, older_than_days: 7, purged: [] });
       assert.deepEqual(objectResult(ctx.cli(['prune', '--purge-archives', '1']).archives).purged, []);
       const preview = objectResult(ctx.cli(['prune', '--purge-archives', '0']).archives);
       assert.equal(preview.requested, true);
@@ -754,7 +764,7 @@ export const cases: Scenario[] = [
     },
   },
   {
-    name: 'prune --apply --purge-archives deletes the archives its preview names, not those it archives',
+    name: 'prune --apply --purge-archives deletes the archives its preview names, not the grafts it deletes',
     run(ctx) {
       const gone = ctx.spawn('gone');
       archive(ctx, 'gone', gone);
@@ -764,13 +774,13 @@ export const cases: Scenario[] = [
       assert.deepEqual(array(preview.purged).map(object).map(item => item.name), ['gone']);
 
       const applied = ctx.cli(['prune', '--apply', '--purge-archives', '0']);
-      assert.equal(reasons(applied).idle, 'archived');
+      assert.equal(reasons(applied).idle, 'deleted');
       const archives = objectResult(applied.archives);
       assert.deepEqual(archives.purged, preview.purged);
       assert.equal('error' in archives, false);
-      const kept = array(applied.retained).map(object).find(item => item.name === 'idle');
-      assert(kept !== undefined && typeof kept.archive_path === 'string');
-      assert.ok(existsSync(kept.archive_path));
+      assert.equal(existsSync(idle.path), false);
+      const recoverable = array(ctx.cli(['list']).recoverable).map(object);
+      assert.equal(recoverable.find(item => item.name === 'idle')?.restore, 'rebuild');
     },
   },
   {
@@ -801,7 +811,7 @@ export const cases: Scenario[] = [
     },
   },
   {
-    name: 'prune --apply reports what it archived when the purge of archives fails',
+    name: 'prune --apply reports what it deleted when the purge of archives fails',
     run(ctx) {
       const gone = ctx.spawn('gone');
       archive(ctx, 'gone', gone);
@@ -822,15 +832,16 @@ export const cases: Scenario[] = [
         assert.equal(failed.code, 'purge_failed');
         const applied = objectResult(failed.details);
         assert.equal(applied.applied, true);
-        assert.equal(reasons(applied).idle, 'archived');
+        assert.equal(reasons(applied).idle, 'deleted');
         assert.deepEqual(objectResult(applied.archives).purged, []);
         assert.ok(existsSync(join(archives, String(gone.result.id))));
         unlinkSync(blocked);
-        ctx.cli(['restore', 'idle', '--lease', idle.lease]);
       }
       const applied = ctx.cli(['prune', '--apply', '--purge-archives', '0']);
       const report = objectResult(applied.archives);
-      assert.deepEqual(array(report.purged).map(object).map(item => item.name), ['gone']);
+      // The graft the failed run deleted has expired by now too.
+      const expired = process.platform !== 'win32' ? ['gone', 'idle'] : ['gone'];
+      assert.deepEqual(array(report.purged).map(object).map(item => item.name).sort(), expired);
       assert.equal(readFileSync(stray, 'utf8'), 'not an archive');
     },
   },
@@ -853,6 +864,25 @@ export const cases: Scenario[] = [
       assert.deepEqual(applied.purged, preview.purged);
       assert.equal(existsSync(join(archives, `.purging-${id}`)), false);
       assert.equal(listed(), false);
+    },
+  },
+  {
+    name: 'prune expires retired grafts after recovery_days',
+    run(ctx) {
+      writeFileSync(join(ctx.repo, '.graftconfig'), JSON.stringify({ recovery_days: 0 }));
+      commit(ctx, ctx.repo, 'expire retired grafts at once');
+      const w = ctx.spawn('merged');
+      writeFileSync(join(w.path, 'feature.txt'), 'f\n');
+      commit(ctx, w.path, 'feature');
+      ctx.cli(['merge', 'merged', '--lease', w.lease]);
+      const preview = objectResult(ctx.cli(['prune']).archives);
+      assert.deepEqual([preview.requested, preview.older_than_days], [false, 0]);
+      assert.deepEqual(array(preview.purged).map(object).map(item => item.name), ['merged']);
+      const applied = ctx.cli(['prune', '--apply']);
+      const archives = objectResult(applied.archives);
+      assert.deepEqual(array(archives.purged).map(object).map(item => item.name), ['merged']);
+      assert.deepEqual(applied.merged_archives, []);
+      assert.equal(ctx.fail(['restore', 'merged', '--lease', w.lease]).code, 'lease_mismatch');
     },
   },
   {
@@ -886,19 +916,20 @@ export const cases: Scenario[] = [
         assert.ok(existsSync(started), `exec did not start: ${stderr}`);
         const grafts = [clean, ignored, tagged, locked, running];
         for (const w of grafts) expire(ctx, w.result.id);
-        const kept = [ignored, tagged, locked, running].map((w) => [w, work(ctx, w.path)] as const);
-        const expected = { clean: 'eligible', ignored: 'dirty', locked: 'locked', running: 'busy', tagged: 'changed' };
+        const kept = [tagged, locked, running].map((w) => [w, work(ctx, w.path)] as const);
+        const expected = { clean: 'eligible', ignored: 'eligible', locked: 'locked', running: 'busy', tagged: 'changed' };
         const preview = ctx.cli(['prune']);
         assert.equal(preview.applied, false);
         assert.deepEqual(reasons(preview), expected);
         assert.equal('damaged_records' in preview, false);
         assert.ok(existsSync(clean.path));
         const applied = ctx.cli(['prune', '--apply']);
-        assert.deepEqual(reasons(applied), { ...expected, clean: 'archived' });
+        assert.deepEqual(reasons(applied), { ...expected, clean: 'deleted', ignored: 'deleted' });
         assert.equal(JSON.stringify([preview, applied]).includes(clean.lease), false, 'prune disclosed a lease');
         assert.equal(existsSync(clean.path), false);
+        assert.equal(existsSync(ignored.path), false);
         for (const [w, before] of kept) assert.equal(work(ctx, w.path), before, `prune changed ${w.path}`);
-        assert.equal(readFileSync(join(ignored.path, 'build', 'output'), 'utf8'), 'build output');
+        assert.deepEqual(applied.deleted, { directories: 2, failed: [] });
         writeFileSync(release, 'release');
         assert.equal(await exit, 0, stderr);
       } finally {
@@ -910,12 +941,12 @@ export const cases: Scenario[] = [
     },
   },
   {
-    name: 'an agent whose graft was pruned is told it was archived and can restore it',
+    name: 'an agent whose graft was pruned is told it was deleted and can restore it',
     async run(ctx) {
       const w = ctx.spawn('idle');
       const head = ctx.git(['rev-parse', 'HEAD'], w.path);
       expire(ctx, w.result.id);
-      assert.equal(reasons(ctx.cli(['prune', '--apply'])).idle, 'archived');
+      assert.equal(reasons(ctx.cli(['prune', '--apply'])).idle, 'deleted');
       for (const args of [
         ['heartbeat', 'idle', '--lease', w.lease],
         ['exec', 'idle', '--lease', w.lease, '--', process.execPath, '-e', ''],
@@ -924,9 +955,10 @@ export const cases: Scenario[] = [
       ]) {
         const error = ctx.fail(args);
         assert.equal(error.code, 'graft_archived', args[0]);
-        assert.match(String(error.message), /archived by remove, or by prune/);
+        assert.match(String(error.message), /was removed and its files were deleted/);
         assert.match(String(error.message), /git graft restore idle --lease/);
         assert.equal(object(error.details).archived_by, 'remove_or_prune');
+        assert.equal(object(error.details).files, 'deleted');
         assert.equal(JSON.stringify(error).includes(w.lease), false, `${args[0]} disclosed the lease`);
       }
       const tool = await mcpTool(ctx, 'graft_renew', { name: 'idle', lease: w.lease });
@@ -983,7 +1015,7 @@ export const cases: Scenario[] = [
       assert.equal(ctx.fail(['heartbeat', 'torn', '--lease', torn.lease]).code, 'record_damaged');
       expire(ctx, other.result.id);
       const pruned = ctx.cli(['prune', '--apply']);
-      assert.deepEqual(reasons(pruned), { other: 'archived' }, JSON.stringify(pruned.retained));
+      assert.deepEqual(reasons(pruned), { other: 'deleted' }, JSON.stringify(pruned.retained));
       assert.equal(array(pruned.damaged_records).length, 1);
       ctx.cli(['restore', 'other', '--lease', other.lease]);
       assert.deepEqual(readFileSync(file), damaged);
