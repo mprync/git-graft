@@ -1109,10 +1109,7 @@ fn archived(r: &Record, name_in_use: bool, rebuilt: Rebuilt) -> anyhow::Error {
     let (by, archived_by) = match (r.status, &r.unmerged_head) {
         (Status::Landed, None) => ("merge", "merge"),
         (Status::Landed, Some(_)) => ("remove --discard after an earlier merge", "remove"),
-        _ => (
-            "remove, or by prune after its lease expired",
-            "remove_or_prune",
-        ),
+        _ => ("remove", "remove_or_prune"),
     };
     let details = |files: &str, archive: Option<&PathBuf>| {
         json!({"name":r.name,"archived_by":archived_by,"archive_path":archive,
@@ -4702,7 +4699,10 @@ pub(in crate::workspace) mod tests {
         assert_eq!(reported["details"]["archived_by"], "remove_or_prune");
         assert_eq!(reported["details"]["name_in_use"], false);
         let message = reported["message"].as_str().unwrap_or_default();
-        assert!(message.contains("prune") && message.contains("git graft restore idle"));
+        assert!(message.contains("was archived by remove."), "{message}");
+        // Prune deletes or slims; it never archives a graft.
+        assert!(!message.contains("prune"), "{message}");
+        assert!(message.contains("git graft restore idle"), "{message}");
         assert!(!reported.to_string().contains(&r.lease));
         // Another lease, or none, still learns nothing about the archive.
         let stranger = Uuid::new_v4().to_string();

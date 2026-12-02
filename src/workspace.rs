@@ -858,7 +858,7 @@ fn keep_advanced(p: &Project, mut r: Record) -> Result<Value> {
 }
 
 const PENDING_MERGE: &str =
-    "a merge is pending; retry merge or explicitly archive the complete repository with --discard";
+    "a merge is pending; retry merge, or give up the graft with remove --discard";
 
 fn drop_workspace(
     p: &Project,

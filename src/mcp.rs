@@ -162,7 +162,7 @@ impl ServerHandler for Server {
             ),
             tool::<Empty>(
                 "graft_list",
-                "List active and recoverable grafts.",
+                "List active grafts and those that can still be restored.",
                 true,
                 false,
             ),
@@ -195,7 +195,7 @@ impl ServerHandler for Server {
         }
         tools.push(tool::<Land>(
             "graft_merge",
-            "Merge a graft's commits into a local branch, then archive the graft. Set undo to reverse an earlier merge instead: it appends a commit only if the branch is still at the merged commit. Lockfile reconciliation needs host --allow-exec.",
+            "Merge a graft's commits into a local branch, then delete the graft, or archive it if it holds work the merge did not take. Set undo to reverse an earlier merge instead: it appends a commit only if the branch is still at the merged commit. Lockfile reconciliation needs host --allow-exec.",
             false,
             true,
         ));
@@ -212,13 +212,13 @@ impl ServerHandler for Server {
         tools.extend([
             tool::<DropWorkspace>(
                 "graft_remove",
-                "Archive a graft and its files. Unless discard is set, refuses and names what it found when the graft has uncommitted, untracked or ignored files, unmerged commits, a stash, or extra branches or tags; keep the recovery lease to reopen it.",
+                "Delete a graft whose work is merged. Unless discard is set, refuses and names what it found when the graft has uncommitted or untracked files, changed included files, unmerged commits, a stash, or extra branches or tags; with discard, that work is archived. Other ignored files are not kept. Keep the recovery lease to restore the graft.",
                 false,
                 true,
             ),
             tool::<Owned>(
                 "graft_restore",
-                "Reopen an archived graft using its recovery lease.",
+                "Reopen a merged, removed or archived graft using its recovery lease. A deleted graft is rebuilt from its last commit.",
                 false,
                 false,
             ),

@@ -31,15 +31,15 @@ const OVERVIEW: &str = "\
 Workflow:
   git graft add fix-parser                               Create a graft; prints its path and lease
   cd ../<repo>.graft/fix-parser                          Edit, test and commit with ordinary Git
-  git graft merge fix-parser --lease <lease>             Merge into main and archive the graft
+  git graft merge fix-parser --lease <lease>             Merge into main; a merged graft is deleted
   git graft push fix-parser --lease <lease>              Or push its commits to origin for a pull request
-  git graft restore fix-parser --lease <recovery_lease>  Reopen an archived graft
+  git graft restore fix-parser --lease <recovery_lease>  Bring a merged or removed graft back
 
 Leases:
   `add` returns a lease, a secret that proves the graft is yours. Commands that
   change a graft need it, through --lease or the GIT_GRAFT_LEASE environment
-  variable. Archiving returns a recovery_lease; `restore` takes it and returns a
-  new lease. Keep leases out of logs.
+  variable. Merging and removing return a recovery_lease; `restore` takes it and
+  returns a new lease. Keep leases out of logs.
 
 Output:
   Every command prints JSON. A failure exits non-zero and prints a JSON error

@@ -184,7 +184,7 @@ function hero() {
   return scene('hero', skeletons, centred);
 }
 
-/** A graft's life: add, work, merge, archive, and restore back to work. */
+/** A graft's life: add, work, merge, done, and restore back to work. */
 function lifecycle() {
   const skeletons = [];
   const centred = [];
@@ -200,20 +200,20 @@ function lifecycle() {
     ['add', 'a graft per task', GRAFT_BOX, 'git graft add fix-parser'],
     ['work', 'commit as usual', CHECKOUT, 'git commit -am "…"'],
     ['merge', 'back into main', GRAFT_BOX, 'git graft merge fix-parser'],
-    ['archive', 'never just deleted', CHECKOUT, 'git graft list'],
+    ['done', 'nothing left behind', CHECKOUT, 'git graft list', 'archive'],
   ];
-  stages.forEach(([title, subtitle, colors, command], index) => {
+  stages.forEach(([title, subtitle, colors, command, id = title], index) => {
     const x = index * step;
     const middle = x + width / 2;
-    skeletons.push(box(`life-${title}`, x, top, width, height, colors));
-    label(`life-${title}-title`, middle, top + 34, title, 32);
-    label(`life-${title}-subtitle`, middle, top + 72, subtitle, 22, MUTED);
-    label(`life-${title}-command`, middle, top + height + 34, command, 18, INK, CODE);
+    skeletons.push(box(`life-${id}`, x, top, width, height, colors));
+    label(`life-${id}-title`, middle, top + 34, title, 32);
+    label(`life-${id}-subtitle`, middle, top + 72, subtitle, 22, MUTED);
+    label(`life-${id}-command`, middle, top + height + 34, command, 18, INK, CODE);
     if (index < stages.length - 1) {
       skeletons.push(arrow(`life-arrow-${index}`, x + width + 8, top + height / 2, [[0, 0], [step - width - 16, 0]]));
     }
   });
-  // Restore loops from the archive back to work.
+  // Restore loops from the end back to work.
   const from = 3 * step + width / 2;
   const to = step + width / 2;
   skeletons.push(arrow('life-restore', from, top - 8, [[0, 0], [0, -48], [to - from, -48], [to - from, 0]], GRAFT.stroke));

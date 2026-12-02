@@ -69,7 +69,7 @@ GIT_GRAFT_PORT. Its program is an absolute path, a bare name looked up in PATH,
 or, in a directory above the checkout, a path inside that directory. Graft waits until
 the hook's output closes, so a job it starts in the background must redirect
 stdout and stderr. A pre-archive hook that fails stops remove, merge and prune
-from archiving the graft, and can run more than once for the same graft.
+from retiring the graft, and can run more than once for the same graft.
 
 A hook in .graftconfig, or in .graftconfig.local once Git tracks that file,
 comes with the repository, so it runs only after git graft hook trust. So
@@ -85,7 +85,7 @@ after any change to them, add and restore leave them out of the graft and
 report them as skipped with the reason untrusted. There is no MCP tool that
 trusts hooks or remotes.")]
     Hook(HookArgs),
-    /// Merge a graft's commits into a local branch, then archive the graft.
+    /// Merge a graft's commits into a local branch, then delete the graft, or archive it if it holds work the merge did not take.
     #[command(after_help = "\
 Examples:
   git graft merge fix-parser --lease <lease>                   Into main
@@ -112,21 +112,26 @@ pre-push hook apply. Nothing is forced, and uncommitted work is not pushed.
 The graft stays active. To finish, archive it with `remove --discard` and
 keep the recovery lease: Graft does not treat pushed commits as merged.")]
     Push(api::Push),
-    /// Archive a graft and its files. Refuses if it has unmerged work unless --discard is given.
+    /// Delete a graft whose work is merged. Refuses if it has unmerged work unless --discard is given, which archives that work.
     #[command(after_help = "\
 Examples:
   git graft remove fix-parser --lease <lease>             A graft whose work is merged
-  git graft remove fix-parser --lease <lease> --discard   Archive unmerged work too
+  git graft remove fix-parser --lease <lease> --discard   Archive unmerged work
 
-Save the returned recovery_lease: `git graft restore` needs it.")]
+Ignored files are not kept. Save the returned recovery_lease: `git graft restore`
+needs it.")]
     Remove(api::DropWorkspace),
-    /// Archive every expired graft. Previews unless --apply is given.
+    /// Delete expired grafts that hold nothing unmerged, slim the rest, and expire old archives. Previews unless --apply is given.
     #[command(after_help = "\
 Examples:
-  git graft prune           List what would be archived, and why others are kept
-  git graft prune --apply   Archive them")]
+  git graft prune           List what would be deleted, and why others are kept
+  git graft prune --apply   Do it
+
+Slimming deletes only a graft's ignored files, such as build output. Retired
+grafts expire after the project's recovery_days, 7 by default. Graft also runs
+this on its own after add, merge and remove; GIT_GRAFT_NO_CLEANUP=1 stops that.")]
     Prune(api::Gc),
-    /// Reopen an archived graft.
+    /// Reopen a merged, removed or archived graft. A deleted graft is rebuilt from its last commit.
     #[command(after_help = "\
 Example:
   git graft restore fix-parser --lease <recovery_lease>

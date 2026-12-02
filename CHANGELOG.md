@@ -6,9 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+**Upgrade from 0.3.0:** the first cleanup deletes merged archives that hold nothing unmerged, and every other archive older than 7 days (set `recovery_days` in `.graftconfig` to keep them longer). Don't downgrade afterwards.
+
 ### Added
 
+- Graft cleans up on its own after `add`, `merge` and `remove`, at most hourly, without slowing them: expired grafts with nothing unmerged are deleted, others lose their build output.
+- Archives and recovery records expire after 7 days; `recovery_days` in `.graftconfig` changes that.
 - `links` in `.graftconfig` keeps a link per repository under `.graft/links/` that follows a shared resource's turn to the holder's grafts, so a development stack can serve them without rewriting its configuration.
+
+### Changed
+
+- `merge` and `remove` delete a graft whose work is merged instead of archiving it; one that still holds unmerged work is archived without its build output. A merged graft used to keep everything, `node_modules` included.
+- Ignored files such as build output no longer stop `merge` or `remove`; `--discard-ignored` is accepted and does nothing.
+- `restore` rebuilds a merged or removed graft from its last commit.
+- `prune` treats work already in a local branch as merged.
 
 ## [0.3.0] - 2026-11-26
 

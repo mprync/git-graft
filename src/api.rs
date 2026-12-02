@@ -349,7 +349,7 @@ impl Land {
     }
 }
 
-/// Arguments of `remove` and the MCP `graft_remove` tool: archive one graft.
+/// Arguments of `remove` and the MCP `graft_remove` tool: retire one graft.
 #[derive(Debug, Args, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DropWorkspace {
@@ -358,7 +358,7 @@ pub struct DropWorkspace {
     /// The graft's lease, returned when it was added.
     #[arg(long, env = "GIT_GRAFT_LEASE", hide_env_values = true)]
     pub lease: String,
-    /// Archive even with local work or unmerged commits. Keep the recovery lease.
+    /// Remove even with local work or unmerged commits, and archive that work. Keep the recovery lease.
     #[arg(long)]
     #[serde(default)]
     pub discard: bool,
@@ -492,18 +492,18 @@ pub struct Push {
     pub to: Option<String>,
 }
 
-/// Arguments of `prune`: preview or archive every expired graft.
+/// Arguments of `prune`: preview or clean up the expired and retired grafts.
 #[derive(Debug, Args)]
 pub struct Gc {
-    /// Archive the expired grafts and clean caches. The default is a preview.
+    /// Delete or slim the expired grafts, expire old archives and clean caches. The default is a preview.
     #[arg(long)]
     pub apply: bool,
     /// Also reclaim package caches and replaced shared layers when all grafts are archived.
     /// Saved layers and the registered shared layer stay until `deps layer remove`.
     #[arg(long)]
     pub purge_cache: bool,
-    /// Also delete the archives of grafts archived at least this many days ago, with their
-    /// recovery records. They can no longer be restored.
+    /// Expire grafts retired at least this many days ago, instead of after the project's
+    /// recovery_days. Their archives and recovery records are deleted.
     #[arg(long, value_name = "DAYS")]
     pub purge_archives: Option<u64>,
     /// Run as the cleanup Graft starts on its own after add, merge and
