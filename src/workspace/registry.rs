@@ -1032,7 +1032,7 @@ fn upgrade_identity(root: &Path, directory: &Path, r: &mut Record) {
 /// current form, when `r`'s identity names them in an earlier form. `root`
 /// is the directory grafts are made in.
 fn upgraded_identity(root: &Path, r: &Record) -> Option<Identity> {
-    let aside = root.join(ARCHIVES).join(format!("{DISCARDING}{}", r.id));
+    let aside = root.join(ARCHIVES).join(discarding_name(r));
     let mut paths = vec![&r.path];
     paths.extend(&r.archive);
     match &r.transition {
@@ -1110,11 +1110,12 @@ fn archived(r: &Record, name_in_use: bool) -> anyhow::Error {
             "remove_or_prune",
         ),
     };
-    let details = |files: &str| {
-        json!({"name":r.name,"archived_by":archived_by,"archive_path":r.archive,
+    let details = |files: &str, archive: Option<&PathBuf>| {
+        json!({"name":r.name,"archived_by":archived_by,"archive_path":archive,
             "name_in_use":name_in_use,"files":files})
     };
-    if r.archive.is_none() {
+    // An archive being deleted is already gone as far as the agent is concerned.
+    if r.archive.is_none() || matches!(r.transition, Some(Transition::Discard { .. })) {
         let how = if archived_by == "merge" {
             "merged"
         } else {
@@ -1139,7 +1140,7 @@ fn archived(r: &Record, name_in_use: bool) -> anyhow::Error {
                 "Graft {} was {how} and its files were deleted. {next}",
                 r.name
             ),
-            details("deleted"),
+            details("deleted", None),
         );
     }
     let next = if name_in_use {
@@ -1159,7 +1160,7 @@ fn archived(r: &Record, name_in_use: bool) -> anyhow::Error {
             "Graft {} was archived by {by}. Its files, commits and stashes are kept in the archive. {next}",
             r.name
         ),
-        details("archived"),
+        details("archived", r.archive.as_ref()),
     )
 }
 
@@ -1539,12 +1540,25 @@ pub fn discover(path: &Path) -> Result<Option<Location>> {
             Some(Transition::Retire { .. }) => r.archive.as_ref(),
             _ => None,
         };
+        // During a discard the shell can be in the graft's set-aside path.
+        let aside = matches!(r.transition, Some(Transition::Discard { .. }))
+            && path
+                .file_name()
+                .is_some_and(|name| name.to_str() == Some(discarding_name(&r).as_str()));
         ensure!(
             r.path == path
                 || transition_path.is_some_and(|destination| destination == path)
-                || r.archive.as_deref() == Some(path),
+                || r.archive.as_deref() == Some(path)
+                || aside,
             "graft path does not match the registry; run repair from the primary"
         );
+        if aside {
+            let archives = path
+                .parent()
+                .filter(|archives| archives.file_name().is_some_and(|name| name == ARCHIVES))
+                .context("invalid graft set-aside path")?;
+            marked_dir(archives, &m.project_id, false)?;
+        }
         if r.archive.as_deref() == Some(path) {
             let archives = path
                 .parent()
@@ -1639,9 +1653,14 @@ fn archive_path(p: &Project, r: &Record, create: bool) -> Result<PathBuf> {
     Ok(archives_dir(p, create)?.join(&r.id))
 }
 
+/// The name, in the archives directory, a discard sets graft `r` aside as.
+fn discarding_name(r: &Record) -> String {
+    format!("{DISCARDING}{}", r.id)
+}
+
 /// Where a discard sets the files of graft `r` aside before deleting them.
 fn discard_path(p: &Project, r: &Record, create: bool) -> Result<PathBuf> {
-    Ok(archives_dir(p, create)?.join(format!("{DISCARDING}{}", r.id)))
+    Ok(archives_dir(p, create)?.join(discarding_name(r)))
 }
 
 /// The archive path, checked against the one the record journaled.
@@ -1806,6 +1825,15 @@ fn resume(p: &Project, r: &mut Record) -> Result<()> {
             // end present, the files are already gone.
             if exists(&source)? || exists(&aside)? {
                 relocate(p, r, &source, &aside, false)?;
+            }
+            // A deleted graft is rebuilt at the commit it was at: a merged
+            // one at the merge's tip, an archive at its HEAD.
+            if retired && r.head.is_none() {
+                r.head = match &r.plan {
+                    Some(plan) if status == Status::Landed => Some(plan.tip.clone()),
+                    _ if exists(&aside)? => head_commit(&aside)?,
+                    _ => None,
+                };
             }
             r.status = status;
             r.archive = None;
@@ -2470,11 +2498,23 @@ pub(super) fn restore_locked(
         return Err(unfinished_creation(&r));
     }
     let lock = workspace_lock(p, name)?;
+    // An interrupted deletion of the archive is finished first: an archive
+    // being deleted is never restored, however far the deletion got.
+    if matches!(r.transition, Some(Transition::Discard { .. })) {
+        resume(p, &mut r)?;
+    }
     if active.as_ref().is_some_and(|active| active.id != r.id) {
         return Err(fault(
             "already_exists",
             "Another graft is using this name; merge or remove it before restoring the archive",
             json!({"name": name, "archive_path": r.archive}),
+        ));
+    }
+    if r.archive.is_none() && r.transition.is_none() {
+        return Err(fault(
+            "restore_unavailable",
+            format!("The files of graft {name} were deleted, so there is no archive to restore"),
+            json!({"name": name, "head": r.head}),
         ));
     }
     if r.transition.is_none() {
@@ -3881,6 +3921,9 @@ mod tests {
         assert_eq!(cut.retiring_to(), Some(Status::Dropped));
         assert_eq!(list(p)?[0].phase, "retiring");
         rename_exclusive(&cut.path, &aside(p, &cut)?)?;
+        // A shell left in the set-aside graft is routed to its project.
+        let found = discover(&aside(p, &cut)?)?.context("set-aside graft")?;
+        assert_eq!((found.id, found.project), (cut.id.clone(), p.repo.clone()));
         let done = retire(
             p,
             &cut.name,
@@ -3957,6 +4000,7 @@ mod tests {
 
         // A discard of an archive finishes the same way and keeps its age.
         let old = f.expired_at_base("old")?;
+        let old_head = git::oid(&old.path, "HEAD")?;
         let _lock = workspace_lock(p, &old.name)?;
         let mut old = retire(
             p,
@@ -3981,7 +4025,76 @@ mod tests {
             (done.status, done.archive, done.archived, done.transition),
             (Status::Dropped, None, Some(1), None)
         );
+        assert_eq!(done.head, Some(old_head));
         assert!(!archive.exists() && aside(p, &old)?.join(".git").is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn restoring_an_archive_being_deleted_finishes_the_deletion_and_refuses() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let r = f.expired_at_base("old")?;
+        let head = git::oid(&r.path, "HEAD")?;
+        let mut old = {
+            let _lock = workspace_lock(p, &r.name)?;
+            retire(p, &r.name, &r.lease, Status::Dropped, None, Keep::Archive)?
+        };
+        let archive = old.archive.clone().context("missing archive")?;
+        journal_discard(p, &mut old, Status::Dropped)?;
+        let error = restore(p, &r.name, &r.lease).unwrap_err();
+        assert_eq!(code(&error), "restore_unavailable");
+        assert!(!r.path.exists() && !archive.exists());
+        assert!(aside(p, &r)?.join(".git").is_dir());
+        let done = load_retired(p, &r.name, &r.lease)?;
+        assert_eq!(
+            (done.status, done.archive, done.transition, done.head),
+            (Status::Dropped, None, None, Some(head))
+        );
+        // A second attempt refuses the same way and changes nothing.
+        let record = fs::read(record_file(p, &r)?)?;
+        let error = restore(p, &r.name, &r.lease).unwrap_err();
+        assert_eq!(code(&error), "restore_unavailable");
+        assert_eq!(fs::read(record_file(p, &r)?)?, record);
+        Ok(())
+    }
+
+    #[test]
+    fn a_deleted_merged_archive_is_rebuilt_from_the_merged_tip() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let mut r = f.expired_at_base("merged")?;
+        let tip = git::oid(&r.path, "HEAD")?;
+        r.plan = Some(Plan {
+            target: "main".into(),
+            old: tip.clone(),
+            new: tip.clone(),
+            tip: tip.clone(),
+        });
+        save(p, &r)?;
+        let _lock = workspace_lock(p, &r.name)?;
+        let mut merged = retire(p, &r.name, &r.lease, Status::Landed, None, Keep::Archive)?;
+        assert!(merged.archive.is_some() && merged.head.is_none());
+        // While the archive is being deleted, the graft reads as deleted.
+        journal_discard(p, &mut merged, Status::Landed)?;
+        let reported = crate::api::error_json(&authenticate(p, &r.name, &r.lease).unwrap_err());
+        assert_eq!(reported["details"]["files"], "deleted");
+        let message = reported["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("was merged and its files were deleted"),
+            "{message}"
+        );
+        let done = retire(p, &r.name, &r.lease, Status::Landed, None, Keep::Archive)?;
+        assert_eq!(
+            (done.status, done.archive, done.head),
+            (Status::Landed, None, Some(tip))
+        );
+        let listed = recoverable(p)?;
+        let summary = listed.iter().find(|s| s.id == r.id).context("merged")?;
+        assert_eq!(
+            (summary.available, summary.restore),
+            (true, Some("rebuild"))
+        );
         Ok(())
     }
 
