@@ -39,7 +39,7 @@ const DISCARDING: &str = ".discarding-";
 /// The prefix, inside the archives directory, of a graft's ignored files
 /// being deleted while the graft itself is kept.
 #[allow(dead_code)]
-const IGNORED: &str = ".ignored-";
+pub(super) const IGNORED: &str = ".ignored-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2353,7 +2353,7 @@ pub fn preflight_retire(p: &Project, r: &Record) -> Result<()> {
     Ok(())
 }
 
-fn has_linked_checkouts(path: &Path) -> Result<bool> {
+pub(super) fn has_linked_checkouts(path: &Path) -> Result<bool> {
     let linked = path.join(".git").join("worktrees");
     if exists(&linked)? {
         owned_directory(&linked)?;
@@ -2639,7 +2639,7 @@ fn prune_eligibility(r: &Record, detached: Option<usize>) -> Result<Option<&'sta
     if git::check_idle(path).is_err() || !git::changes(path)?.is_empty() {
         return Ok(Some("dirty"));
     }
-    if !unmerged_refs(r)?.is_empty() {
+    if !unmerged_refs_at(r, &r.path)?.is_empty() {
         return Ok(Some("changed"));
     }
     Ok(None)
@@ -2653,7 +2653,7 @@ fn hook_may_clear(r: &Record) -> Result<bool> {
         && git::changes(&r.path)?
             .iter()
             .all(|change| change.status == "??" || change.status == "!!")
-        && unmerged_refs(r)?.is_empty())
+        && unmerged_refs_at(r, &r.path)?.is_empty())
 }
 
 /// Every way the graft's refs differ from how it was created: commits on its
@@ -2661,9 +2661,9 @@ fn hook_may_clear(r: &Record) -> Result<bool> {
 /// Each is work that a merge never took, described for the person. New
 /// commits on the graft's own branch or detached HEAD also carry their tip,
 /// since another route (Git, another graft) may already have merged them;
-/// a stash, a tag or another branch is always the person's to keep.
-fn unmerged_refs(r: &Record) -> Result<Vec<(String, Option<String>)>> {
-    let path = &r.path;
+/// a stash, a tag or another branch is always the person's to keep. The
+/// graft's files are at `path`: its own path, or where they were moved to.
+pub(super) fn unmerged_refs_at(r: &Record, path: &Path) -> Result<Vec<(String, Option<String>)>> {
     let expected = r
         .branch
         .as_ref()
@@ -2719,7 +2719,7 @@ fn unmerged_refs(r: &Record) -> Result<Vec<(String, Option<String>)>> {
 /// Whether `oid` is a commit already reachable from a local branch of the
 /// primary checkout, so its history is kept there even if this graft goes.
 /// A commit the primary does not have, or any error, counts as not merged.
-fn in_primary_branches(primary: &Path, oid: &str) -> bool {
+pub(super) fn in_primary_branches(primary: &Path, oid: &str) -> bool {
     git::text(
         primary,
         &[
@@ -2743,7 +2743,7 @@ fn short_ref(name: &str) -> &str {
 /// contains (merged through Git or another graft). A stash, a deleted branch
 /// or a moved HEAD always counts. Otherwise it names the work it found.
 pub fn require_merged(r: &Record, primary: &Path) -> Result<()> {
-    let found: Vec<String> = unmerged_refs(r)?
+    let found: Vec<String> = unmerged_refs_at(r, &r.path)?
         .into_iter()
         .filter(|(_, oid)| {
             !oid.as_deref()
@@ -2765,7 +2765,7 @@ pub fn require_merged(r: &Record, primary: &Path) -> Result<()> {
     ))
 }
 
-fn is_nested_git_error(error: &anyhow::Error) -> bool {
+pub(super) fn is_nested_git_error(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<crate::api::Fault>()
         .is_some_and(|fault| fault.code == "nested_git_metadata")
@@ -3159,17 +3159,17 @@ fn prune_one(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::workspace) mod tests {
     use super::*;
 
-    struct Fixture {
+    pub(in crate::workspace) struct Fixture {
         temp: tempfile::TempDir,
-        project: Project,
+        pub(in crate::workspace) project: Project,
         _lock: File,
     }
 
     impl Fixture {
-        fn new() -> Result<Self> {
+        pub(in crate::workspace) fn new() -> Result<Self> {
             let temp = tempfile::tempdir()?;
             let primary = temp.path().join("primary");
             fs::create_dir(&primary)?;
@@ -3182,7 +3182,7 @@ mod tests {
             })
         }
 
-        fn workspace(&self, name: &str) -> Result<Record> {
+        pub(in crate::workspace) fn workspace(&self, name: &str) -> Result<Record> {
             let mut record = reserve(&self.project, name, None, None, Some("agent"), Value::Null)?;
             // Like `add`, release the reservation's index lock once built.
             crate::storage::release_index(&record.path.join(".git"))?;
@@ -3201,7 +3201,7 @@ mod tests {
 
         /// A graft whose branch starts at a commit of the primary, as `add`
         /// creates it, with its heartbeat expired so prune considers it.
-        fn expired_at_base(&self, name: &str) -> Result<Record> {
+        pub(in crate::workspace) fn expired_at_base(&self, name: &str) -> Result<Record> {
             let primary = &self.project.repo;
             if git::raw(primary, &["rev-parse", "--verify", "--quiet", "HEAD"])?
                 .status
@@ -3254,7 +3254,7 @@ mod tests {
 
     /// Everything a person could lose in a graft: every ref with its target,
     /// the stash, the index and the status of every file, ignored included.
-    fn work_in(path: &Path) -> Result<String> {
+    pub(in crate::workspace) fn work_in(path: &Path) -> Result<String> {
         Ok([
             git::text(path, &["for-each-ref", "--format=%(refname) %(objectname)"])?,
             git::text(path, &["rev-parse", "HEAD"]).unwrap_or_default(),
@@ -3264,7 +3264,7 @@ mod tests {
         .join("\n--\n"))
     }
 
-    fn code(error: &anyhow::Error) -> String {
+    pub(in crate::workspace) fn code(error: &anyhow::Error) -> String {
         crate::api::error_json(error)["code"]
             .as_str()
             .unwrap_or_default()

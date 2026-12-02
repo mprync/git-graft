@@ -121,7 +121,7 @@ fn candidates(origin: &Path, patterns: &Patterns) -> Result<Vec<Vec<u8>>> {
     Ok(records(&raw).map(<[u8]>::to_vec).collect())
 }
 
-fn relative(name: &[u8]) -> Option<PathBuf> {
+pub(crate) fn relative(name: &[u8]) -> Option<PathBuf> {
     #[cfg(unix)]
     let name = {
         use std::os::unix::ffi::OsStrExt;
@@ -536,6 +536,41 @@ pub(crate) fn without_unchanged_copies(
                 }
         })
         .collect()
+}
+
+/// Split the ignored entries `ignored` of graft `graft` into the `--include`
+/// copies the graft changed and every other ignored entry. Call it on what
+/// [`without_unchanged_copies`] left, so any entry that is, holds or lies
+/// inside a copied path is one the graft changed. When the graft recorded
+/// copies but their list cannot be read, every entry counts as changed.
+#[allow(dead_code)]
+pub(crate) fn split_changed_copies(
+    graft: &Path,
+    storage: &Value,
+    ignored: Vec<git::Change>,
+) -> (Vec<git::Change>, Vec<git::Change>) {
+    let recorded = storage["included"]["files"].as_u64().is_some_and(|n| n > 0);
+    if !recorded {
+        return (Vec::new(), ignored);
+    }
+    let Some(copies) = manifest(graft) else {
+        return (ignored, Vec::new());
+    };
+    ignored.into_iter().partition(|change| {
+        let entry = change.name.strip_suffix(b"/").unwrap_or(&change.name);
+        copies.keys().any(|copy| overlaps(entry, copy))
+    })
+}
+
+/// Whether one of the relative paths `a` and `b` is the other, or lies
+/// inside it.
+fn overlaps(a: &[u8], b: &[u8]) -> bool {
+    let inside = |inner: &[u8], outer: &[u8]| {
+        inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+    };
+    inside(a, b) || inside(b, a)
 }
 
 /// The untracked and ignored files and directories in `origin` that `add

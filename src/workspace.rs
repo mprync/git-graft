@@ -6,6 +6,9 @@ mod objects;
 mod push;
 mod registry;
 mod remotes;
+// Merge, remove and prune call it once they delete grafts.
+#[allow(dead_code)]
+mod space;
 mod turns;
 
 use std::{
