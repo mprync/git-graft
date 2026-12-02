@@ -116,6 +116,10 @@ fn main() -> ExitCode {
             } else {
                 println!("{value:#}");
             }
+            // Cleanup after add, merge and remove starts once the reply is
+            // out, so the caller never waits for it.
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            workspace::cleanup::start(workspace::hook::Policy::Run);
             if value["success"] == false {
                 return ExitCode::from(
                     value["exit_code"]

@@ -506,6 +506,13 @@ pub struct Gc {
     /// recovery records. They can no longer be restored.
     #[arg(long, value_name = "DAYS")]
     pub purge_archives: Option<u64>,
+    /// Run as the cleanup Graft starts on its own after add, merge and
+    /// remove: at most one at a time, a full prune at most hourly.
+    #[arg(long, hide = true)]
+    pub background: bool,
+    /// Run no hook, as for an MCP host without --allow-exec.
+    #[arg(long, hide = true)]
+    pub skip_hooks: bool,
 }
 
 /// A stable machine-readable error, optionally with recovery information.

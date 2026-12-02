@@ -352,6 +352,11 @@ impl ServerHandler for Server {
             }
             op => self.run(op).await?,
         };
+        // Cleanup after add, merge and remove runs no hook unless this host
+        // may run them.
+        if matches!(name, "graft_add" | "graft_merge" | "graft_remove") {
+            workspace::cleanup::start(self.hooks());
+        }
         Ok(match result {
             Ok(value) if value.get("success") == Some(&Value::Bool(false)) => {
                 CallToolResult::structured_error(value)

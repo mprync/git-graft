@@ -3320,6 +3320,22 @@ pub(super) fn delete_set_aside(p: &Project) -> Result<Value> {
     Ok(json!({"directories": directories, "failed": failed}))
 }
 
+/// The trees set aside that [`delete_set_aside`] would delete now.
+pub(super) fn set_aside_pending(p: &Project) -> Result<Vec<PathBuf>> {
+    let Some(parent) = owned_archives(p)? else {
+        return Ok(Vec::new());
+    };
+    let mut pending = Vec::new();
+    for entry in fs::read_dir(&parent)? {
+        let name = entry?.file_name();
+        let path = parent.join(&name);
+        if set_aside_unneeded(p, &name.to_string_lossy())? && set_aside(&path)? {
+            pending.push(path);
+        }
+    }
+    Ok(pending)
+}
+
 /// Whether the entry `name` of the archives directory is a tree set aside
 /// that nothing can still need, judged by its name and the record it names.
 /// A record that exists but cannot be read counts as still needing it.
@@ -3370,9 +3386,16 @@ fn remove_tree(path: &Path) -> Result<()> {
             }
             Ok(())
         }
-        writable(path).with_context(|| format!("make {} deletable", path.display()))?;
+        match writable(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            made => made.with_context(|| format!("make {} deletable", path.display()))?,
+        }
     }
-    fs::remove_dir_all(path).with_context(|| format!("delete {}", path.display()))
+    // A tree another cleanup deleted meanwhile is deleted.
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed.with_context(|| format!("delete {}", path.display())),
+    }
 }
 
 #[cfg(test)]
@@ -3584,6 +3607,11 @@ pub(in crate::workspace) mod tests {
                 project,
                 _lock,
             })
+        }
+
+        /// The project lock the fixture holds, as a command holds it.
+        pub(in crate::workspace) fn lock(&self) -> &File {
+            &self._lock
         }
 
         pub(in crate::workspace) fn workspace(&self, name: &str) -> Result<Record> {

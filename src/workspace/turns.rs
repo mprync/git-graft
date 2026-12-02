@@ -1836,6 +1836,8 @@ mod tests {
                 apply: true,
                 purge_cache: false,
                 purge_archives: None,
+                background: false,
+                skip_hooks: false,
             }),
         )?;
         assert_eq!(pruned["retained"][0]["reason"], "deleted", "{pruned}");

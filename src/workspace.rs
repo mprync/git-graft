@@ -1218,7 +1218,9 @@ pub(crate) fn run_found(
             };
             let origin = invoking(p, location, repo)?;
             let builds = builds.context("adding a graft requires the build lock")?;
-            return spawn(p, &origin, args, &lock, builds, hooks, pushing);
+            let added = spawn(p, &origin, args, &lock, builds, hooks, pushing)?;
+            cleanup::note(p, false);
+            return Ok(added);
         }
         Command::SeedLayer(a) => return engine::seed_layer(p, a),
         Command::Drop(a) => {
@@ -1226,6 +1228,9 @@ pub(crate) fn run_found(
             let dropped = drop_workspace(p, a, &mut hooks)?;
             let archived = archived_path(p, &a.name, &a.lease, &dropped);
             let reply = hooks.report(dropped);
+            if reply["removed"] == true {
+                cleanup::note(p, true);
+            }
             // Links are pointed back under the lock of the project that
             // keeps the turn, so this one's locks are released first.
             drop(lock);
@@ -1237,6 +1242,9 @@ pub(crate) fn run_found(
             let landed = land_workspace(p, a, &mut hooks)?;
             let archived = archived_path(p, &a.name, &a.lease, &landed);
             let reply = hooks.report(landed);
+            if reply["removed"] == true {
+                cleanup::note(p, true);
+            }
             drop(lock);
             links::point_back(&p.repo, archived.iter());
             return Ok(reply);

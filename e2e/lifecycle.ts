@@ -54,6 +54,19 @@ function work(ctx: Context, path: string): string {
 function reasons(result: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(array(result.retained).map(object).map((item) => [item.name, item.reason]));
 }
+/** The log of the cleanup Graft runs on its own, once `until` holds for it.
+ * Waits up to 30 seconds. */
+async function cleanupLog(ctx: Context, until: (log: Record<string, unknown>) => boolean): Promise<Record<string, unknown>> {
+  const file = join(ctx.repo, '.git', 'graft', 'cleanup.log');
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    // The log is written atomically, so it is never read half written.
+    const log = existsSync(file) ? object(JSON.parse(readFileSync(file, 'utf8'))) : undefined;
+    if (log && until(log)) return log;
+    assert(Date.now() < deadline, `background cleanup did not finish: ${log ? JSON.stringify(log) : 'no log'}`);
+    await delay(100);
+  }
+}
 /** One MCP tool call through the shipped server: initialize, then tools/call. */
 async function mcpTool(ctx: Context, name: string, args: Record<string, unknown>): Promise<{ isError: boolean; content: Record<string, unknown> }> {
   const child = spawnProcess(ctx.bin, ['--repo', ctx.repo, 'mcp'], { cwd: ctx.repo, env: ctx.env, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -198,6 +211,64 @@ export const cases: Scenario[] = [
       assert.equal(readFileSync(join(ctx.repo, 'tracked.txt'), 'utf8'), 'initial\n');
       assert.equal(existsSync(join(ctx.repo, 'feature.txt')), false);
       assert.equal(undone.target, 'main');
+    },
+  },
+  {
+    name: 'cleanup runs on its own after merge and at most hourly',
+    async run(ctx) {
+      const archives = join(ctx.root, 'project.graft', '.retired');
+      const discarding = () => (existsSync(archives) ? readdirSync(archives) : []).filter((n) => n.startsWith('.discarding-'));
+      // Both grafts are added while cleanup is off, so the first merge starts
+      // the first cleanup.
+      const grafts = ['first', 'second'].map((name) => {
+        const w = ctx.spawn(name);
+        mkdirSync(join(w.path, 'target'));
+        for (let i = 0; i < 2000; i++) writeFileSync(join(w.path, 'target', `out-${i}`), 'x');
+        writeFileSync(join(w.path, `${name}.txt`), `${name}\n`);
+        commit(ctx, w.path, name);
+        return { name, ...w };
+      });
+      delete ctx.env.GIT_GRAFT_NO_CLEANUP;
+      const [first, second] = grafts;
+      assert.equal(ctx.cli(['merge', first.name, '--lease', first.lease]).archived, false);
+      // Merge replies before its tree is deleted. A fast disk may already
+      // have deleted it, in which case there is nothing to see.
+      const pending = existsSync(join(archives, `.discarding-${String(first.result.id)}`));
+      ctx.measure('set_aside_tree_seen_after_merge', pending);
+      const full = await cleanupLog(ctx, (log) => log.full === true && discarding().length === 0);
+      assert.equal(full.error, undefined, JSON.stringify(full));
+      assert.deepEqual(discarding(), []);
+      assert.equal(existsSync(first.path), false);
+      // Within the hour, a merge only deletes what it set aside.
+      assert.equal(ctx.cli(['merge', second.name, '--lease', second.lease]).archived, false);
+      const quick = await cleanupLog(ctx, (log) => log.full === false && discarding().length === 0);
+      assert.equal(quick.error, undefined, JSON.stringify(quick));
+      assert.equal(object(object(quick.result).deleted).directories, 1, JSON.stringify(quick));
+      assert.deepEqual(discarding(), []);
+    },
+  },
+  {
+    name: 'background cleanup started by an MCP host without --allow-exec runs no hook',
+    async run(ctx) {
+      const marker = join(ctx.root, 'pre-archive-ran');
+      const script = join(ctx.root, 'pre-archive.cjs');
+      writeFileSync(script, `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'ran\\n');`);
+      writeFileSync(join(ctx.repo, '.graftconfig'), JSON.stringify({ hooks: { teardown: { event: 'pre-archive', argv: [process.execPath, script] } } }));
+      commit(ctx, ctx.repo, 'configure grafts');
+      ctx.cli(['hook', 'trust']);
+      const idle = ctx.spawn('idle');
+      expire(ctx, idle.result.id);
+      const w = ctx.spawn('merged');
+      writeFileSync(join(w.path, 'feature.txt'), 'f\n');
+      commit(ctx, w.path, 'feature');
+      delete ctx.env.GIT_GRAFT_NO_CLEANUP;
+      const tool = await mcpTool(ctx, 'graft_merge', { name: 'merged', lease: w.lease });
+      assert.equal(tool.isError, false, JSON.stringify(tool.content));
+      const log = await cleanupLog(ctx, (entry) => entry.full === true);
+      assert.equal(log.error, undefined, JSON.stringify(log));
+      assert.equal(reasons(object(log.result)).idle, 'hooks_not_run', JSON.stringify(log));
+      assert.equal(existsSync(marker), false, 'a pre-archive hook ran for an MCP host without --allow-exec');
+      assert.equal(readFileSync(join(idle.path, 'tracked.txt'), 'utf8'), 'initial\n');
     },
   },
   {
