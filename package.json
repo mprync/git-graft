@@ -11,6 +11,7 @@
     "bench:agents": "node e2e/agents-bench.ts",
     "bench:source": "node e2e/source-bench.ts",
     "bench:source:real": "node e2e/real-source-bench.ts",
+    "bench:sharing": "python3 -B e2e/sharing-bench.py",
     "coverage": "node e2e/coverage.ts"
   },
   "devDependencies": {

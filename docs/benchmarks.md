@@ -1,6 +1,33 @@
 # Benchmarks
 
-These measurements compare `git graft add` with `git worktree add` the way a developer or agent uses them: create a checkout of a real repository, then run `git status` in it.
+These measurements compare Graft and Git worktrees for checkout speed, disk use, and dependency workflows.
+
+## Concurrent dependency sharing
+
+![Wall time, CPU time and peak process RSS for ten concurrent Graft and worktree workflows across five languages](assets/dependency-sharing.png)
+
+Each batch starts ten tasks against one prepared checkout. Git registers worktree metadata one at a time with `--no-checkout` to avoid metadata races. A separate `git restore` materializes the worktree files in parallel. Graft adds, installs, independent edits, builds, and tests run concurrently. The chart shows medians from four batches per method on macOS/APFS. The order alternates across rounds. Downloads and initial dependency preparation happen before timing.
+
+Reusing the SQLite library brought the batch from 16.26 s to 1.12 s, CPU time from 95.89 s to 4.84 s, and peak process RSS from 2,588 MiB to 124 MiB. JavaScript was slightly faster and used less CPU and memory. Python used 75% less peak process RSS and took longer. Rust recorded 140 compiler-cache hits in each batch for both methods.
+
+| Workload | What both methods share | What Graft attaches |
+| --- | --- | --- |
+| JavaScript, React and Vite | A warm npm package cache | The prepared `node_modules/` tree |
+| Python and NumPy | A local wheel | The prepared dependency-only `vendor/` directory |
+| C and SQLite | The same verified SQLite source | A precompiled static SQLite library |
+| C# and .NET | The same warm NuGet store, with the feed empty during builds | — |
+| Rust and Cargo | The same warm crate downloads and `sccache` store, with cache hits verified in both arms | — |
+
+The worktree tasks run `npm ci`, install the local Python wheel, or compile SQLite in each checkout where applicable. The Graft tasks declare those directories through `dependencies` and verify that each attachment is a private copy. C# and Rust exercise caches reported by Graft and use the same native stores in both arms to measure checkout and build overhead under equivalent caching.
+
+CPU time is the sum of user and system CPU time across the batch’s child processes. Peak RSS is the largest sampled sum of resident memory across those processes, including the Rust compiler cache server. It can count shared pages more than once. The samples and exact tool versions are available in the [raw results](measurements/macos-arm64/dependency-sharing.json).
+
+Run from the repository root on macOS/APFS with Git, Rust, sccache, Node 24.5 or newer with npm, Python 3.11–3.14 with pip, a C toolchain, and a .NET 8 or newer SDK. The fixture setup downloads dependencies before the measured builds.
+
+```sh
+cargo build --release --locked --bin git-graft && npm run bench:sharing
+uv run --no-project --with matplotlib==3.10.8 python scripts/charts/dependency-sharing.py target/e2e/sharing-bench.json docs/assets/dependency-sharing.png
+```
 
 ## Checkout speed
 
