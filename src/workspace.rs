@@ -46,6 +46,7 @@ pub enum Command {
     Exec(api::Exec),
     RegisterManager(api::RegisterManager),
     ListManagers,
+    CargoSeeds,
     UnregisterManager(api::ManagerName),
     ListHooks,
     /// Record the hooks the repository carries as trusted.
@@ -311,6 +312,12 @@ fn spawn(
         sparse: &args.sparse,
         no_checkout: args.no_checkout,
         no_deps: args.no_deps,
+        cargo_cache: (populated
+            && args.sparse.is_empty()
+            && !args.no_deps
+            && (origin.join("Cargo.toml").is_file() || p.repo.join("Cargo.toml").is_file())
+            && crate::runtime::cargo_seed::enabled(&p.repo))
+        .then(|| crate::cache::prepare_package_roots(p)),
         include: include.as_ref(),
         locked: args.lock.then(|| args.reason.unwrap_or_default()),
     };
@@ -460,6 +467,7 @@ struct Creation<'a> {
     sparse: &'a [String],
     no_checkout: bool,
     no_deps: bool,
+    cargo_cache: Option<Result<()>>,
     /// What to copy from the invoking checkout besides the commit's files.
     include: Option<&'a include::Patterns>,
     /// The lock reason, when the graft is created locked.
@@ -523,6 +531,16 @@ fn create(
         checkout["included"] =
             include::copy(origin, &r.path, patterns, !c.sparse.is_empty(), &attached)?;
         crate::trace::mark("include");
+    }
+    if let Some(cache) = &c.cargo_cache
+        && r.path.join("Cargo.lock").is_file()
+    {
+        checkout["cargo_seed"] = match cache {
+            Ok(()) => {
+                crate::runtime::cargo_seed::direct(p, &r.path, |seed| seed_from_active(p, seed))
+            }
+            Err(error) => json!({"skipped":error.to_string()}),
+        };
     }
     r.storage = checkout;
     r.locked.clone_from(&c.locked);
@@ -675,6 +693,38 @@ fn receipt(p: &Project, r: &Record) -> Result<Value> {
     };
     value["archived"] = json!(r.archive.is_some());
     with_attempts(p, r, value)
+}
+
+/// A plain terminal build has no completion callback. On a cold add, look
+/// for a completed build in a live graft. Never wait on a building or retiring donor.
+fn seed_from_active(p: &Project, seed: &crate::runtime::cargo_seed::Seed) {
+    let Ok(active) = registry::list(p) else {
+        return;
+    };
+    let cache = p.state.join("cache");
+    for candidate in active {
+        if candidate.status != Status::Active
+            || !candidate.available
+            || candidate.storage["cargo_seed"]["target_identity"].is_null()
+            || !candidate.path.join("target/debug/.fingerprint").is_dir()
+        {
+            continue;
+        }
+        let Ok(_hold) = registry::exec_lock(p, &candidate.name) else {
+            continue;
+        };
+        let Ok(r) = registry::load(p, &candidate.name) else {
+            continue;
+        };
+        if r.id == candidate.id
+            && r.status == Status::Active
+            && registry::verify(p, &r).is_ok()
+            && let Some(target) = crate::runtime::cargo_seed::private_target(&r.path, &r.storage)
+            && seed.try_donor(&cache, &r.path, &target).is_ok()
+        {
+            break;
+        }
+    }
 }
 
 /// The path the graft `name` had, when `remove` or `merge` replied `reply`
@@ -1234,6 +1284,13 @@ pub(crate) fn run_found(
             cleanup::note(p, false);
             return Ok(added);
         }
+        Command::CargoSeeds => {
+            ensure!(
+                location.is_none(),
+                "enable Cargo seeds from the primary checkout"
+            );
+            return crate::runtime::cargo_seed::setup(p);
+        }
         Command::SeedLayer(a) => return engine::seed_layer(p, a),
         Command::Drop(a) => {
             let mut hooks = hook::Runner::new(hooks, &lock, builds);
@@ -1339,7 +1396,9 @@ pub(crate) fn run_found(
         Command::Env(a) => {
             let r = registry::load(p, &a.name)?;
             registry::verify(p, &r)?;
-            return Ok(Runtime::new(&r.path, &p.state, r.port, &r.id)?.environment());
+            let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            runtime.cargo_settings(&p.repo, &r.storage);
+            return Ok(runtime.environment());
         }
         Command::Exec(a) => (&a.name, &a.lease),
         Command::AddDep(a) => (&a.name, &a.lease),
@@ -1372,7 +1431,8 @@ pub(crate) fn run_found(
             ensure!(!a.argv.is_empty(), "program and arguments are required");
             let profile = crate::package_manager::execution(p, a.manager.as_deref(), &a.argv[0])?;
             crate::cache::prepare_package_roots(p)?;
-            let runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            runtime.cargo_settings(&p.repo, &r.storage);
             runtime.prepare_private_directory()?;
             drop((lock, builds));
             let hold = exec_lock
@@ -1383,7 +1443,8 @@ pub(crate) fn run_found(
         Command::AddDep(a) => {
             let attached = engine::check_dependency(&r.path, &r.storage["dependencies"], &a)?;
             crate::cache::prepare_package_roots(p)?;
-            let runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            runtime.cargo_settings(&p.repo, &r.storage);
             runtime.prepare_private_directory()?;
             drop((lock, builds));
             runtime.install(&a.manager, &a.packages, a.offline, attached)

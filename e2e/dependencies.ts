@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { call, discover, initialize, withClient } from './mcp.ts';
 import type { Context, Scenario } from './harness.ts';
 
 type Workspace = ReturnType<Context['spawn']>;
@@ -141,7 +144,7 @@ const jsManagers: Scenario[] = ['npm','pnpm','bun'].map(manager => ({
 
 const cargoCase: Scenario = {
   name: 'cargo local registry add and locked offline fetch isolate build outputs',
-  run(ctx) {
+  async run(ctx) {
     required(ctx,'cargo');
     const registry = join(ctx.root,'cargo registry');
     const crate = archive({'graft-fixture-1.0.0/Cargo.toml':'[package]\nname="graft-fixture"\nversion="1.0.0"\nedition="2021"\n',
@@ -183,6 +186,82 @@ const cargoCase: Scenario = {
     ctx.measure('sccache_available',sccache.status === 0);
     assert.equal(inherited.cache_dir,a.cache_dir);
     ctx.measure('cargo_shared_cache_bytes',bytes(String(a.cache_dir)));
+    // Use the same registry-only fixture for the compiled seed, with the checkout's
+    // ordinary Cargo home. Nine independently edited crates pass and one must fail.
+    for (const input of ['Cargo.toml','Cargo.lock']) {
+      put(join(ctx.repo,input),readFileSync(join(first.path,input)));
+    }
+    commit(ctx,ctx.repo);
+    ctx.env.CARGO_HOME = join(ctx.root,'home','.cargo');
+    delete ctx.env.CARGO_BUILD_BUILD_DIR;
+    delete ctx.env.CARGO_TARGET_DIR;
+    delete ctx.env.CARGO_BUILD_TARGET_DIR;
+    const setup = ctx.cli(['deps','cargo']);
+    assert.equal(setup.enabled,true);
+    const donor = ctx.spawn('cargo-producer');
+    const args = ['test','--locked','--offline','--lib','--message-format=json'];
+    const built = ctx.command('cargo',args,donor.path);
+    assert.equal(built.status,0,built.stderr);
+    const native = record(ctx.cli(['doctor']).source_storage).native_clone === true;
+    const layout = ctx.command('cargo',['metadata','--format-version=1','--locked','--offline','--no-deps']);
+    assert.equal(layout.status,0,layout.stderr);
+    const supported = native && typeof record(JSON.parse(layout.stdout)).build_directory === 'string';
+    const clients = Array.from({length:10},(_,i)=>ctx.spawn(`cargo-client-${i}`));
+    if (supported) assert(Number(record(record(clients[0].result.storage).cargo_seed).count)>0);
+    await Promise.all(clients.map(async (graft,i)=>{
+      put(join(graft.path,'src','lib.rs'),`#[test] fn edit() { assert_eq!(graft_fixture::value() + ${i}, ${i===9?0:42+i}); }`);
+      const managed = i % 2 === 1;
+      const cmd = managed ? ctx.bin : 'cargo';
+      const argv = managed ? ['--repo',ctx.repo,'--json','exec',workspaceName(graft),'--lease',graft.lease,'--','cargo',...args] : args;
+      // Keep command arguments, including the lease, out of failure reports.
+      const result = await promisify(execFile)(cmd,argv,{cwd:graft.path,env:ctx.env})
+        .then(out=>({code:0,stdout:out.stdout}), (err:{code:unknown,stdout:string})=>({code:err.code,stdout:err.stdout}));
+      assert.equal(result.code,i===9?101:0);
+      const log=managed?String(record(JSON.parse(result.stdout)).stdout):result.stdout;
+      const units=log.split('\n').filter(line=>line.startsWith('{')).map(line=>record(JSON.parse(line)))
+        .filter(unit=>unit.reason==='compiler-artifact');
+      assert.equal(units.find(unit=>record(unit.target).name==='consumer')?.fresh,false);
+      if (supported) assert.equal(units.find(unit=>record(unit.target).name==='graft_fixture')?.fresh,true);
+    }));
+    ctx.measure('cargo_seed_clients',clients.length);
+    for (const allowExec of [false,true]) {
+      await withClient(ctx,allowExec,async client=>{
+        await initialize(client);
+        await discover(client,allowExec);
+        const name=allowExec?'cargo-mcp':'cargo-readonly';
+        const workspace=await call(client,'graft_add',{name,request_id:randomUUID()});
+        if (!allowExec) {
+          assert.equal(record(workspace.storage).cargo_seed,undefined);
+          return;
+        }
+        const built=await call(client,'graft_exec',{name,lease:workspace.lease,argv:['cargo',...args]});
+        assert.equal(built.success,true);
+        if(supported) assert(Number(record(record(workspace.storage).cargo_seed).count)>0);
+      });
+    }
+    if (supported) {
+      // A same-length edit must be detected before anything is attached. Cargo
+      // can build the new graft, and an earlier private copy stays usable.
+      const cache = join(String(a.cache_dir),'cargo','graft-build-seeds-v1');
+      const library = readdirSync(cache,{recursive:true,encoding:'utf8'}).find(file=>file.endsWith('.rlib'));
+      assert(library);
+      const artifact = join(cache,library);
+      const changed = readFileSync(artifact);
+      changed[0] ^= 0xff;
+      writeFileSync(artifact,changed);
+      const fresh = ctx.spawn('cargo-corrupt-seed');
+      assert.equal(record(record(fresh.result.storage).cargo_seed).skipped,'seed content changed');
+      assert.equal(existsSync(join(fresh.path,'target','debug')),false);
+      for (const path of [fresh.path,clients[0].path]) {
+        const result = ctx.command('cargo',args,path);
+        assert.equal(result.status,0,result.stderr);
+        const units = result.stdout.split('\n').filter(line=>line.startsWith('{')).map(line=>record(JSON.parse(line)));
+        const dependency = units.find(unit=>unit.reason==='compiler-artifact' && record(unit.target).name==='graft_fixture');
+        assert.equal(dependency?.fresh,path===clients[0].path);
+      }
+    }
+    const skipped=ctx.spawn('cargo-source-only',['--no-deps']);
+    assert.equal(record(skipped.result.storage).cargo_seed,undefined);
     if (originalWrapper === undefined) delete ctx.env.RUSTC_WRAPPER; else ctx.env.RUSTC_WRAPPER=originalWrapper;
   },
 };

@@ -71,6 +71,8 @@ npm ci
 git graft deps share --key node24
 ```
 
+For Rust, run `git graft deps cargo` once in the primary checkout. New grafts can reuse compiled registry libraries while each agent runs Cargo in its own build directory. [Cargo setup and supported builds](docs/operations.md#reuse-compiled-cargo-dependencies).
+
 Need your `.env` too? Add `--include .env`. You can keep defaults like that, and setup hooks, in a [`.graftconfig`](docs/operations.md#configure-a-project).
 
 ## Hand it to your agents

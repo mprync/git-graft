@@ -117,10 +117,28 @@ An empty package list requests a locked installation or fetch. `git graft deps a
 | Package manager | Reuse across grafts | Per-graft work |
 | --- | --- | --- |
 | npm | A compatible registered installation can attach automatically on a copy-on-write volume. The npm download cache is shared across managed commands. | Each graft has its own manifest, lockfile and writable installation. An addition can change transitive packages and metadata. |
-| Cargo | `git graft exec` and `deps add` use a project-level `CARGO_HOME` for crate downloads and Git sources. This needs no registration. | Each graft has its own manifests, lockfile, Cargo target and build directories. A build can compile the same crate in two grafts. |
+| Cargo | `git graft exec` and `deps add` use a project-level `CARGO_HOME` for crate downloads and Git sources. This needs no registration. | Each graft has its own manifests, lockfile, Cargo target and build directories. Use [compiled Cargo dependency reuse](#reuse-compiled-cargo-dependencies) to seed these private directories. |
 | NuGet | Register `dotnet` with `NUGET_PACKAGES` to give SDK-style projects one package store per Graft project. NuGet can reuse several cached versions side by side. | Restore generates each project's `obj/project.assets.json`. Builds normally write under `bin/` and `obj/`. Legacy `packages.config` projects can also copy packages into a project directory. |
 
 Adding a package in one graft changes that graft’s declarations and resolved versions. Other grafts use a cached version when their own project files request it. Programs run directly from a terminal use the terminal’s environment. [Cargo cache](https://doc.rust-lang.org/cargo/guide/cargo-home.html) · [NuGet package storage](https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders) · [NuGet restore](https://learn.microsoft.com/en-us/nuget/consume-packages/package-restore)
+
+## Reuse compiled Cargo dependencies
+
+In a trusted Rust project with a lockfile, run this once from the primary checkout:
+
+```sh
+git graft deps cargo
+```
+
+This enables `graft.cargoSeeds` in the primary repository’s local Git config. It asks Cargo for the effective build directory and tries to seed from a completed host debug build there. A cold project can use its first successful managed build as the producer. To enable the same behavior across projects, use `git config --global graft.cargoSeeds true`. Override it for a project with `git config --local graft.cargoSeeds false`. The cache is private to each primary repository.
+
+Run the usual command through `git graft exec NAME --lease TOKEN -- cargo test --locked` or MCP `graft_exec`. Wrappers such as project test scripts work too. Each graft has independent mutable build and artifact directories. Managed Cargo commands in this mode inherit your Cargo home, compiler wrappers and incremental settings, so they use the same registry sources and compiler configuration as a terminal. Look for `cargo_seed.attachment` and `cargo_seed.publication` on the command result. A count is the number of files copied. A skipped operation gives its reason and the command still returns its own exit status.
+
+A full `add` can also prepopulate a vacant, ignored `target/` for ordinary terminal or editor builds. The receipt is `storage.cargo_seed`. If the seed is cold, Graft looks for a completed build in the primary checkout’s conventional `target/`, then in the private `target/` of a live graft. A plain `cargo test` in one graft can therefore warm the next. Managed execution also uses that same private directory when available. Use `deps cargo` to import from a custom primary build directory. For a terminal whose Cargo configuration places intermediates elsewhere, use managed execution or set `CARGO_BUILD_BUILD_DIR` to the new graft’s seeded `target/` for your command. Graft leaves existing output directories alone. Sparse, empty, `--no-deps` and MCP adds without `--allow-exec` skip attachment.
+
+On copy-on-write filesystems, Graft snapshots completed library units from Cargo’s host `debug` layout. Units must come from locked registry packages, use eligible registry libraries throughout their dependency chain, and have recognized Cargo fingerprints and dep-info. Workspace packages, path dependencies, build-script and proc-macro chains, custom Rust flags and environment-dependent inputs build normally. Cargo checks the restored fingerprints against the current toolchain, features and profile. Tests and binaries always belong to the current graft. Unsupported filesystems or Cargo layouts use ordinary builds. Use the setting for trusted builds that may share compiled code within the project.
+
+Successful builds can add new eligible units. Readers see only complete published batches, and grafts never write to the shared artifacts. `GIT_GRAFT_CARGO_SEED_MIB` limits new seed data in each project, default 2048 MiB of logical artifact bytes. When the budget is full, further libraries build locally. `prune --purge-cache` includes the seeds within the project’s Cargo cache. An interrupted or failed command can be retried.
 
 ## Register a package manager
 

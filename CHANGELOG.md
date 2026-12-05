@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `git graft deps cargo` lets new grafts reuse compiled Rust registry libraries from a completed build. Ten concurrent graft adds and tests took 1.5 s warm instead of 9.5 s cold in a five-library fixture.
+
 ## [0.4.0] - 2026-12-03
 
 **Upgrade from 0.3.0:** the first cleanup deletes merged archives that hold nothing unmerged. Every other archive is kept 7 days from then (set `recovery_days` in `.graftconfig` to keep them longer). Don't downgrade afterwards.

@@ -364,6 +364,9 @@ pub(crate) fn attach(project: &Project, checkout: &Path) -> Vec<Value> {
 /// is later changed, unregistered or purged.
 pub(crate) fn attached_directories(storage: &Value) -> Result<Vec<&str>> {
     let mut directories = Vec::new();
+    if storage["cargo_seed"].get("target_identity").is_some() {
+        directories.push("target");
+    }
     if storage["dependencies"]["status"] == "attached" {
         directories.push("node_modules");
     }
