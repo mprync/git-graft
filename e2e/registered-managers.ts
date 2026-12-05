@@ -83,20 +83,44 @@ export const cases: Scenario[] = [{
     setup();
     assert.deepEqual(ctx.cli(['deps','manager','list']),saved);
     const native = objectResult(ctx.cli(['doctor']).source_storage).native_clone === true;
+    for (const item of warm.managers) {
+      const install = objectResult(objectResult(item).install);
+      assert.equal(install.status, native ? 'registered' : 'unavailable');
+      if (!native) assert.equal(install.reason, 'cow_unavailable');
+    }
     const first = ctx.spawn('polyglot-one');
     const second = ctx.spawn('polyglot-two');
     const env = (w: typeof first) => objectResult(ctx.cli(['status',String(w.result.name),'--env']).dependency_cache_env);
     assert.deepEqual(env(first),env(second));
     const vars = env(first);
-    assert.equal(new Set(Object.values(vars)).size,Object.keys(vars).length);
+    assert.equal(vars.PNPM_CONFIG_STORE_DIR,vars.npm_config_store_dir);
+    const distinctVars = Object.entries(vars).filter(([name])=>name!=='PNPM_CONFIG_STORE_DIR');
+    assert.equal(new Set(distinctVars.map(([,path])=>path)).size,distinctVars.length);
     assert(typeof vars.NUGET_PACKAGES === "string" && typeof vars.GOCACHE === "string");
+    const builtInCacheVars = ['npm_config_cache','npm_config_store_dir','PNPM_CONFIG_STORE_DIR',
+      'BUN_INSTALL_CACHE_DIR','UV_CACHE_DIR','CARGO_HOME'];
+    for (const name of builtInCacheVars) assert.equal(typeof vars[name],'string',name);
+    for (const path of Object.values(vars)) assert(existsSync(String(path)),String(path));
+    const readCaches = `process.stdout.write(JSON.stringify(${JSON.stringify(builtInCacheVars)}.map(key => process.env[key])))`;
+    const builtInCaches = ctx.cli(['exec',String(first.result.name),'--lease',first.lease,'--',
+      process.execPath,'-e',readCaches]);
+    assert.deepEqual(JSON.parse(String(builtInCaches.stdout)),builtInCacheVars.map(name=>vars[name]));
     const script = "const fs=require('node:fs'), p=require('node:path'); const file=p.join(process.env.COMPILER_TEST_CACHE,'item'); if(process.argv[1]) fs.writeFileSync(file,process.argv[1]); process.stdout.write(JSON.stringify([process.env.FRONTEND_CACHE,process.env.PYTHON_TEST_CACHE,fs.readFileSync(file,'utf8')]));";
     for (const [i,w] of [first,second].entries()) {
       const result = ctx.cli(['exec',String(w.result.name),'--lease',w.lease,'--',process.execPath,'-e',script,...(i===0?['once']:[])]);
       assert.deepEqual(JSON.parse(String(result.stdout)),[vars.FRONTEND_CACHE,vars.PYTHON_TEST_CACHE,'once']);
       const receipts = objectResult(w.result.storage).registered_dependencies;
       assert(Array.isArray(receipts));
-      assert(receipts.every(item=>objectResult(item).status===(native?'attached':'unavailable')));
+      const installs = receipts.map(objectResult);
+      assert.deepEqual(installs.map(item => item.manager), tools.map(tool => tool.manager));
+      for (const [index, install] of installs.entries()) {
+        if (native) {
+          assert.equal(install.status, 'attached');
+        } else {
+          assert.notEqual(install.status, 'attached');
+          assert(!existsSync(join(w.path, tools[index].install_dir)));
+        }
+      }
     }
     if (native) {
       writeFileSync(join(first.path,'node_modules','fixture.cjs'),'module.exports = 99');
@@ -118,7 +142,11 @@ export const cases: Scenario[] = [{
     writeFileSync(config,JSON.stringify({dependencies:[tools[0],tools[0]]}));
     ctx.fail(['deps','setup']);
     assert.deepEqual(env(first),vars);
+    writeFileSync(config,JSON.stringify({}));
+    assert(JSON.stringify(ctx.fail(['add','removed-policy'])).includes('dependency policy needs activation'));
     writeFileSync(config,JSON.stringify({dependencies:[]}));
+    assert(JSON.stringify(ctx.fail(['add','empty-policy'])).includes('dependency policy needs activation'));
+    assert.deepEqual(env(first),vars);
     setup();
     const after = env(second);
     assert.equal(after.FRONTEND_CACHE,undefined);
@@ -157,6 +185,8 @@ export const cases: Scenario[] = [{
       const denied=await call(client,'graft_add',{name:'required-readonly',request_id:randomUUID()},true);
       assert(JSON.stringify(denied).includes('requires dependency sharing'));
     });
+    writeFileSync(join(ctx.repo,'.graftconfig.local'),JSON.stringify({dependencies:[]}));
+    assert.equal(cacheEnv(ctx.spawn('cleared-local-policy')).EXAMPLE_CACHE,undefined);
   },
 }, {
   name: 'land commit refuses a Unicode case-renamed registered installation',

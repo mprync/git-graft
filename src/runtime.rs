@@ -6,6 +6,7 @@ mod managers;
 use crate::package_manager::ManagerSelection;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,7 +19,8 @@ pub(crate) struct Runtime {
     cache: PathBuf,
     private: PathBuf,
     port: u16,
-    dependency_env: std::collections::BTreeMap<String, PathBuf>,
+    configured_cache_env: BTreeMap<String, PathBuf>,
+    inherit_cargo_home: bool,
     cargo_seeds: bool,
     cargo_target: PathBuf,
     cargo_build: PathBuf,
@@ -36,7 +38,8 @@ impl Runtime {
             private,
             cache: state.join("cache"),
             port,
-            dependency_env: Default::default(),
+            configured_cache_env: BTreeMap::new(),
+            inherit_cargo_home: false,
             cargo_seeds: false,
         })
     }
@@ -45,10 +48,14 @@ impl Runtime {
         &mut self,
         project: &crate::registry::Project,
         storage: &Value,
-        prepare: bool,
     ) -> Result<()> {
-        self.dependency_env = crate::package_manager::environment(project, prepare)?;
-        self.cargo_seeds = self.workspace.join("Cargo.lock").is_file()
+        // Keep using the same download cache after an unlocked graft creates
+        // Cargo.lock. Only grafts provisioned for seeding use the caller's home.
+        self.inherit_cargo_home = storage["cargo_seed"].is_object();
+        crate::cache::prepare_package_roots(project)?;
+        self.configured_cache_env = crate::package_manager::environment(project)?;
+        self.cargo_seeds = self.inherit_cargo_home
+            && self.workspace.join("Cargo.lock").is_file()
             && self.workspace.join("Cargo.toml").is_file()
             && crate::package_manager::cargo_seed_enabled(project);
         if self.cargo_seeds
@@ -58,6 +65,35 @@ impl Runtime {
             self.cargo_build = target;
         }
         Ok(())
+    }
+
+    fn use_sccache(&self) -> bool {
+        !self.inherit_cargo_home
+            && std::env::var_os("RUSTC_WRAPPER").is_none()
+            && on_path("sccache")
+    }
+
+    fn cache_environment(&self, use_sccache: bool) -> BTreeMap<String, PathBuf> {
+        let built_in = [
+            ("npm_config_cache", "npm"),
+            ("npm_config_store_dir", "pnpm"),
+            ("PNPM_CONFIG_STORE_DIR", "pnpm"),
+            ("BUN_INSTALL_CACHE_DIR", "bun"),
+            ("UV_CACHE_DIR", "uv"),
+        ];
+        built_in
+            .into_iter()
+            .chain((!self.inherit_cargo_home).then_some(("CARGO_HOME", "cargo")))
+            .chain(use_sccache.then_some(("SCCACHE_DIR", "sccache")))
+            .filter(|(var, _)| {
+                !self
+                    .configured_cache_env
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case(var))
+            })
+            .map(|(var, store)| (var.to_owned(), self.cache.join(store)))
+            .chain(self.configured_cache_env.clone())
+            .collect()
     }
 
     pub(crate) fn prepare_private_directory(&self) -> Result<()> {
@@ -91,11 +127,6 @@ impl Runtime {
             .env("PORT", self.port.to_string())
             .env("CARGO_TARGET_DIR", &self.cargo_target)
             .env("CARGO_BUILD_BUILD_DIR", &self.cargo_build)
-            .env("npm_config_cache", self.cache.join("npm"))
-            .env("npm_config_store_dir", self.cache.join("pnpm"))
-            .env("PNPM_CONFIG_STORE_DIR", self.cache.join("pnpm"))
-            .env("BUN_INSTALL_CACHE_DIR", self.cache.join("bun"))
-            .env("UV_CACHE_DIR", self.cache.join("uv"))
             // uv can fall back from clone to hardlinks on non-CoW volumes.
             .env("UV_LINK_MODE", "copy")
             .env("UV_PROJECT_ENVIRONMENT", venv);
@@ -106,16 +137,13 @@ impl Runtime {
         if !crate::storage::clones_between(&self.cache, &self.workspace.join(".git")) {
             command.env("PNPM_CONFIG_PACKAGE_IMPORT_METHOD", "copy");
         }
-        if !self.cargo_seeds {
-            command.env("CARGO_HOME", self.cache.join("cargo"));
-            if std::env::var_os("RUSTC_WRAPPER").is_none() && on_path("sccache") {
-                command
-                    .env("RUSTC_WRAPPER", "sccache")
-                    .env("CARGO_INCREMENTAL", "0")
-                    .env("SCCACHE_DIR", self.cache.join("sccache"));
-            }
+        let use_sccache = self.use_sccache();
+        if use_sccache {
+            command
+                .env("RUSTC_WRAPPER", "sccache")
+                .env("CARGO_INCREMENTAL", "0");
         }
-        command.envs(&self.dependency_env);
+        command.envs(self.cache_environment(use_sccache));
         Ok(())
     }
 
@@ -455,7 +483,8 @@ impl Runtime {
 
     pub(crate) fn environment(&self) -> Value {
         json!({"path": self.workspace, "port": self.port,
-            "cache_dir": self.cache, "runtime_dir": self.private, "dependency_cache_env": self.dependency_env,
+            "cache_dir": self.cache, "runtime_dir": self.private,
+            "dependency_cache_env": self.cache_environment(self.use_sccache()),
             "node_modules": self.workspace.join("node_modules"),
             "cargo_target_dir": self.cargo_target, "cargo_build_dir":self.cargo_build,
             "python_environment": self.private.join("venv")})

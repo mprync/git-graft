@@ -376,7 +376,7 @@ pub(crate) fn cargo_seed_enabled(project: &Project) -> bool {
 }
 
 /// Expose the reviewed cache variables to wrapper scripts and their children.
-pub(crate) fn environment(project: &Project, prepare: bool) -> Result<BTreeMap<String, PathBuf>> {
+pub(crate) fn environment(project: &Project) -> Result<BTreeMap<String, PathBuf>> {
     let mut routes = BTreeMap::new();
     let vars = crate::git::raw(
         &project.repo,
@@ -406,59 +406,17 @@ pub(crate) fn environment(project: &Project, prepare: bool) -> Result<BTreeMap<S
             }
         }
     }
-    let mut env = BTreeMap::new();
-    for (var, name) in routes.into_values() {
-        let path = if prepare {
-            cache::prepare_registered_cache(project, &name)?
-        } else {
-            cache::registered_cache_path(project, &name)
-        };
-        env.insert(var, dunce::simplified(&path).to_owned());
-    }
-    Ok(env)
-}
-
-/// Check the primary's policy before allocating a full graft. Untracked,
-/// owner-local declarations can activate themselves. Repository declarations
-/// must match the settings the owner activated, including every cache argument.
-pub(crate) fn on_add(project: &Project, config: &crate::config::Config) -> Result<()> {
-    let state = match Managers::read(project) {
-        Ok((state, _)) => state,
-        Err(_) if config.dependencies.is_empty() => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let mut wanted = BTreeMap::new();
-    for dep in &config.dependencies {
-        let (name, entry) = registration(dep)?;
-        ensure!(
-            wanted.insert(name, entry).is_none(),
-            "duplicate dependency manager"
-        );
-    }
-    if state.configured.len() == wanted.len()
-        && wanted.iter().all(|(name, entry)| {
-            state.configured.contains(name) && state.managers.get(name) == Some(entry)
+    routes
+        .into_values()
+        .map(|(var, name)| {
+            let path = cache::prepare_registered_cache(project, &name)?;
+            Ok((var, dunce::simplified(&path).to_owned()))
         })
-    {
-        return Ok(());
-    }
-    ensure!(
-        wanted.is_empty() || crate::workspace::hook::trust::owner_dependency_plan(config)?,
-        "the primary checkout's dependency policy needs activation; the repository owner can run git graft deps setup once"
-    );
-    project.prepare_cache_root()?;
-    setup(project, &config.dependencies, false)?;
-    Ok(())
+        .collect()
 }
 
-/// Apply the whole reviewed plan at once. Ordinary adds only use the stored
-/// registrations, even if a branch later changes .graftconfig.
-pub(crate) fn setup(project: &Project, deps: &[Dependency], warm_primary: bool) -> Result<Value> {
-    let (mut state, previous) = Managers::read(project)?;
-    for name in std::mem::take(&mut state.configured) {
-        state.managers.remove(&name);
-    }
-    let mut results = Vec::new();
+fn dependency_plan(deps: &[Dependency]) -> Result<BTreeMap<String, Registration>> {
+    let mut plan = BTreeMap::new();
     let mut variables = BTreeSet::new();
     for dep in deps {
         let (name, entry) = registration(dep)?;
@@ -469,13 +427,70 @@ pub(crate) fn setup(project: &Project, deps: &[Dependency], warm_primary: bool) 
             );
         }
         ensure!(
-            state.configured.insert(name.clone()),
-            "duplicate dependency manager {name}"
+            plan.insert(name, entry).is_none(),
+            "duplicate dependency manager"
         );
+    }
+    Ok(plan)
+}
+
+/// Check the primary's policy before allocating a full graft. Untracked,
+/// owner-local declarations can activate themselves. Repository declarations
+/// must match the settings the owner activated, including every cache argument.
+pub(crate) fn on_add(project: &Project, config: &crate::config::Config) -> Result<()> {
+    let (state, previous) = match Managers::read(project) {
+        Ok(value) => value,
+        Err(_) if config.dependencies.is_empty() => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let wanted = dependency_plan(&config.dependencies)?;
+    if state.configured.len() == wanted.len()
+        && wanted.iter().all(|(name, entry)| {
+            state.configured.contains(name) && state.managers.get(name) == Some(entry)
+        })
+    {
+        return Ok(());
+    }
+    ensure!(
+        crate::workspace::hook::trust::owner_dependency_plan(config)?,
+        "the primary checkout's dependency policy needs activation; the repository owner can run git graft deps setup once"
+    );
+    project.prepare_cache_root()?;
+    apply_plan(project, state, previous, wanted, false)?;
+    Ok(())
+}
+
+/// Apply the whole reviewed plan at once. Ordinary adds only use the stored
+/// registrations, even if a branch later changes .graftconfig.
+pub(crate) fn setup(project: &Project, deps: &[Dependency], warm_primary: bool) -> Result<Value> {
+    let (state, previous) = Managers::read(project)?;
+    apply_plan(
+        project,
+        state,
+        previous,
+        dependency_plan(deps)?,
+        warm_primary,
+    )
+}
+
+fn apply_plan(
+    project: &Project,
+    mut state: Managers,
+    previous: Option<Vec<u8>>,
+    plan: BTreeMap<String, Registration>,
+    warm_primary: bool,
+) -> Result<Value> {
+    let empty = plan.is_empty();
+    for name in std::mem::take(&mut state.configured) {
+        state.managers.remove(&name);
+    }
+    let mut results = Vec::new();
+    for (name, entry) in plan {
         ensure!(
             !state.managers.contains_key(&name),
             "{name} is already registered manually; remove that registration before managing it in .graftconfig"
         );
+        state.configured.insert(name.clone());
         state.managers.insert(name, entry);
     }
     // A package store can serve concurrent writers. Mutable installed trees
@@ -517,7 +532,7 @@ pub(crate) fn setup(project: &Project, deps: &[Dependency], warm_primary: bool) 
     if let Some(value) = cargo {
         answer["cargo_seed"] = value;
     }
-    if deps.is_empty() && !use_cargo {
+    if empty && !use_cargo {
         answer["hint"] = json!(
             "Declare your tools under dependencies in .graftconfig, then run git graft deps setup"
         );

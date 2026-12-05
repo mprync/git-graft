@@ -40,7 +40,7 @@ pub struct Spawn {
     #[arg(long, value_name = "DIR")]
     #[serde(default)]
     pub sparse: Vec<String>,
-    /// Leave out the project's registered shared install.
+    /// Skip attaching shared installed and compiled dependencies.
     #[arg(long)]
     #[serde(default)]
     pub no_deps: bool,

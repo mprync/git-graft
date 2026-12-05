@@ -168,6 +168,9 @@ const cargoCase: Scenario = {
     // Some sandboxes cannot start sccache's daemon; validate Cargo separately.
     ctx.env.RUSTC_WRAPPER = '';
     add(ctx,first,'cargo',['graft-fixture@1.0.0']);
+    const cargoHome = execute(ctx,first,[process.execPath,'-p','process.env.CARGO_HOME']);
+    assert.equal(String(cargoHome.stdout).trim(),join(String(inherited.cache_dir),'cargo'));
+    execute(ctx,first,['cargo','check','--locked','--offline']);
     const revision = commit(ctx,first.path);
     const second = ctx.spawn('second',['--base',revision],first.path);
     const third = ctx.spawn('third',['--base',revision],first.path);
@@ -191,7 +194,7 @@ const cargoCase: Scenario = {
     for (const input of ['Cargo.toml','Cargo.lock']) {
       put(join(ctx.repo,input),readFileSync(join(first.path,input)));
     }
-    commit(ctx,ctx.repo);
+    const cargoRevision = commit(ctx,ctx.repo);
     ctx.env.CARGO_HOME = join(ctx.root,'home','.cargo');
     delete ctx.env.CARGO_BUILD_BUILD_DIR;
     delete ctx.env.CARGO_TARGET_DIR;
@@ -240,6 +243,11 @@ const cargoCase: Scenario = {
         if(supported) assert(Number(record(record(workspace.storage).cargo_seed).count)>0);
       });
     }
+    ctx.git(['rm','Cargo.toml','Cargo.lock']);
+    ctx.git(['commit','-qm','Remove Cargo from the current branch']);
+    const historical = ctx.spawn('cargo-historical',['--base',cargoRevision]);
+    const historicalSeed = record(record(historical.result.storage).cargo_seed);
+    if (supported) assert(Number(historicalSeed.count)>0,JSON.stringify(historicalSeed));
     if (supported) {
       // A same-length edit must be detected before anything is attached. Cargo
       // can build the new graft, and an earlier private copy stays usable.
@@ -250,7 +258,7 @@ const cargoCase: Scenario = {
       const changed = readFileSync(artifact);
       changed[0] ^= 0xff;
       writeFileSync(artifact,changed);
-      const fresh = ctx.spawn('cargo-corrupt-seed');
+      const fresh = ctx.spawn('cargo-corrupt-seed',['--base',cargoRevision]);
       assert.equal(record(record(fresh.result.storage).cargo_seed).skipped,'seed content changed');
       assert.equal(existsSync(join(fresh.path,'target','debug')),false);
       for (const path of [fresh.path,clients[0].path]) {
@@ -261,7 +269,7 @@ const cargoCase: Scenario = {
         assert.equal(dependency?.fresh,path===clients[0].path);
       }
     }
-    const skipped=ctx.spawn('cargo-source-only',['--no-deps']);
+    const skipped=ctx.spawn('cargo-source-only',['--base',cargoRevision,'--no-deps']);
     assert.equal(record(skipped.result.storage).cargo_seed,undefined);
     if (originalWrapper === undefined) delete ctx.env.RUSTC_WRAPPER; else ctx.env.RUSTC_WRAPPER=originalWrapper;
   },

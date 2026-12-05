@@ -8,7 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- Full grafts reuse dependencies by default. Add any tool’s cache or installed libraries through project settings. Owners can enforce sharing with `graft.requireDependencySharing`. Ten Rust grafts recompiled zero registry libraries versus 50 cold.
+- Full grafts reuse dependency caches by default. Configure additional caches and installed dependency directories in project settings.
+- Activate changes to checked-in dependency settings with `git graft deps setup`.
+- Require dependency sharing for full grafts with `graft.requireDependencySharing`.
+- Full grafts of locked Rust projects reuse compiled libraries. In a five-library benchmark, ten warm grafts recompiled zero registry libraries versus 50 from a cold cache.
 
 ## [0.4.0] - 2026-12-03
 
