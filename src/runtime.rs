@@ -1,6 +1,5 @@
 //! Run programs with workspace-private build outputs and project-wide package caches.
 
-pub(crate) mod cargo_seed;
 mod managers;
 
 use crate::package_manager::ManagerSelection;
@@ -20,61 +19,38 @@ pub(crate) struct Runtime {
     private: PathBuf,
     port: u16,
     configured_cache_env: BTreeMap<String, PathBuf>,
-    inherit_cargo_home: bool,
-    cargo_seeds: bool,
-    cargo_target: PathBuf,
-    cargo_build: PathBuf,
 }
 
 impl Runtime {
     /// A workspace keeps its build outputs across moves, archival and restoration.
     pub(crate) fn new(workspace: &Path, state: &Path, port: u16, id: &str) -> Result<Self> {
         let id = uuid::Uuid::parse_str(id)?.to_string();
-        let private = state.join("workspaces").join("runtime").join(id);
         Ok(Self {
-            cargo_target: private.join("cargo-target"),
-            cargo_build: private.join("cargo-build"),
             workspace: dunce::canonicalize(workspace)?,
-            private,
+            private: state.join("workspaces").join("runtime").join(id),
             cache: state.join("cache"),
             port,
             configured_cache_env: BTreeMap::new(),
-            inherit_cargo_home: false,
-            cargo_seeds: false,
         })
     }
 
-    pub(crate) fn dependency_settings(
-        &mut self,
-        project: &crate::registry::Project,
-        storage: &Value,
-    ) -> Result<()> {
-        // Keep using the same download cache after an unlocked graft creates
-        // Cargo.lock. Only grafts provisioned for seeding use the caller's home.
-        self.inherit_cargo_home = storage["cargo_seed"].is_object();
+    /// Prepare the project's cache directories and add the cache variables
+    /// the project's dependency settings and machine defaults declare.
+    pub(crate) fn dependency_settings(&mut self, project: &crate::registry::Project) -> Result<()> {
         crate::cache::prepare_package_roots(project)?;
         self.configured_cache_env = crate::package_manager::environment(project)?;
-        self.cargo_seeds = self.inherit_cargo_home
-            && self.workspace.join("Cargo.lock").is_file()
-            && self.workspace.join("Cargo.toml").is_file()
-            && crate::package_manager::cargo_seed_enabled(project);
-        if self.cargo_seeds
-            && let Some(target) = cargo_seed::private_target(&self.workspace, storage)
-        {
-            self.cargo_target = target.clone();
-            self.cargo_build = target;
-        }
         Ok(())
     }
 
-    fn use_sccache(&self) -> bool {
-        !self.inherit_cargo_home
-            && std::env::var_os("RUSTC_WRAPPER").is_none()
-            && on_path("sccache")
+    /// Respect an explicitly configured wrapper. sccache's cache is shared,
+    /// while Cargo's mutable target artifacts remain workspace-private.
+    fn use_sccache() -> bool {
+        std::env::var_os("RUSTC_WRAPPER").is_none() && on_path("sccache")
     }
 
     fn cache_environment(&self, use_sccache: bool) -> BTreeMap<String, PathBuf> {
         let built_in = [
+            ("CARGO_HOME", "cargo"),
             ("npm_config_cache", "npm"),
             ("npm_config_store_dir", "pnpm"),
             ("PNPM_CONFIG_STORE_DIR", "pnpm"),
@@ -83,7 +59,6 @@ impl Runtime {
         ];
         built_in
             .into_iter()
-            .chain((!self.inherit_cargo_home).then_some(("CARGO_HOME", "cargo")))
             .chain(use_sccache.then_some(("SCCACHE_DIR", "sccache")))
             .filter(|(var, _)| {
                 !self
@@ -125,8 +100,8 @@ impl Runtime {
                 std::env::join_paths(paths).context("construct executable PATH")?,
             )
             .env("PORT", self.port.to_string())
-            .env("CARGO_TARGET_DIR", &self.cargo_target)
-            .env("CARGO_BUILD_BUILD_DIR", &self.cargo_build)
+            .env("CARGO_TARGET_DIR", self.private.join("cargo-target"))
+            .env("CARGO_BUILD_BUILD_DIR", self.private.join("cargo-build"))
             // uv can fall back from clone to hardlinks on non-CoW volumes.
             .env("UV_LINK_MODE", "copy")
             .env("UV_PROJECT_ENVIRONMENT", venv);
@@ -137,7 +112,7 @@ impl Runtime {
         if !crate::storage::clones_between(&self.cache, &self.workspace.join(".git")) {
             command.env("PNPM_CONFIG_PACKAGE_IMPORT_METHOD", "copy");
         }
-        let use_sccache = self.use_sccache();
+        let use_sccache = Self::use_sccache();
         if use_sccache {
             command
                 .env("RUSTC_WRAPPER", "sccache")
@@ -484,9 +459,9 @@ impl Runtime {
     pub(crate) fn environment(&self) -> Value {
         json!({"path": self.workspace, "port": self.port,
             "cache_dir": self.cache, "runtime_dir": self.private,
-            "dependency_cache_env": self.cache_environment(self.use_sccache()),
+            "dependency_cache_env": self.cache_environment(Self::use_sccache()),
             "node_modules": self.workspace.join("node_modules"),
-            "cargo_target_dir": self.cargo_target, "cargo_build_dir":self.cargo_build,
+            "cargo_target_dir": self.private.join("cargo-target"),
             "python_environment": self.private.join("venv")})
     }
 
@@ -503,41 +478,10 @@ impl Runtime {
         ensure!(!program.is_empty(), "command must not be empty");
         let mut command = Command::new(program);
         self.configure(&mut command)?;
-        let build = &self.cargo_build;
-        let seed = self
-            .cargo_seeds
-            .then(|| cargo_seed::Seed::for_checkout(&self.cache, &self.workspace));
-        let attachment = seed
-            .as_ref()
-            .and_then(|s| s.as_ref().ok())
-            .map(|s| s.attach(build));
-        let fingerprint_time = || {
-            seed.as_ref()
-                .and_then(|_| cargo_seed::last_unit_change(build))
-        };
-        let before = fingerprint_time();
         selection.configure(&mut command)?;
         command.args(args);
         inherit(&mut command, hold)?;
         let mut result = Self::capture_command(command, program)?;
-        match (seed, attachment) {
-            (Some(Ok(seed)), Some(attachment)) => {
-                let publication = if result["success"] == true
-                    && before == cargo_seed::last_unit_change(build)
-                    && (before.is_none() || seed.populated())
-                {
-                    json!({"skipped":"no new Cargo units"})
-                } else if result["success"] == true {
-                    cargo_seed::receipt(seed.publish(build))
-                } else {
-                    json!({"skipped":"command failed"})
-                };
-                result["cargo_seed"] = json!({"attachment": cargo_seed::receipt(attachment),
-                    "publication": publication});
-            }
-            (Some(Err(e)), _) => result["cargo_seed"] = json!({"skipped":e.to_string()}),
-            _ => (),
-        }
         if matches!(selection, ManagerSelection::InvalidRegistry) {
             result["registered_manager"] =
                 json!({"status": "unavailable", "reason": "invalid_registration"});

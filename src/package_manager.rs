@@ -362,19 +362,6 @@ pub(crate) fn register(project: &Project, checkout: &Path, args: &Dependency) ->
     Ok(result)
 }
 
-fn permits_cargo_seed(state: &Managers) -> bool {
-    !state.managers.contains_key("cargo")
-        && state
-            .managers
-            .values()
-            .filter_map(|r| r.install.as_ref())
-            .all(|s| !Path::new(&s.directory.to_lowercase()).starts_with("target"))
-}
-
-pub(crate) fn cargo_seed_enabled(project: &Project) -> bool {
-    Managers::read(project).is_ok_and(|(state, _)| permits_cargo_seed(&state))
-}
-
 /// Expose the reviewed cache variables to wrapper scripts and their children.
 pub(crate) fn environment(project: &Project) -> Result<BTreeMap<String, PathBuf>> {
     let mut routes = BTreeMap::new();
@@ -456,21 +443,15 @@ pub(crate) fn on_add(project: &Project, config: &crate::config::Config) -> Resul
         "the primary checkout's dependency policy needs activation; the repository owner can run git graft deps setup once"
     );
     project.prepare_cache_root()?;
-    apply_plan(project, state, previous, wanted, false)?;
+    apply_plan(project, state, previous, wanted)?;
     Ok(())
 }
 
 /// Apply the whole reviewed plan at once. Ordinary adds only use the stored
 /// registrations, even if a branch later changes .graftconfig.
-pub(crate) fn setup(project: &Project, deps: &[Dependency], warm_primary: bool) -> Result<Value> {
+pub(crate) fn setup(project: &Project, deps: &[Dependency]) -> Result<Value> {
     let (state, previous) = Managers::read(project)?;
-    apply_plan(
-        project,
-        state,
-        previous,
-        dependency_plan(deps)?,
-        warm_primary,
-    )
+    apply_plan(project, state, previous, dependency_plan(deps)?)
 }
 
 fn apply_plan(
@@ -478,7 +459,6 @@ fn apply_plan(
     mut state: Managers,
     previous: Option<Vec<u8>>,
     plan: BTreeMap<String, Registration>,
-    warm_primary: bool,
 ) -> Result<Value> {
     let empty = plan.is_empty();
     for name in std::mem::take(&mut state.configured) {
@@ -512,7 +492,6 @@ fn apply_plan(
         );
         dirs.push(path);
     }
-    let use_cargo = project.repo.join("Cargo.toml").is_file() && permits_cargo_seed(&state);
     let bytes = state.encode()?;
     for name in &state.configured {
         results.push(prepare(
@@ -523,16 +502,9 @@ fn apply_plan(
             true,
         )?);
     }
-    let cargo = (warm_primary && use_cargo).then(|| {
-        crate::runtime::cargo_seed::setup(project)
-            .unwrap_or_else(|e| json!({"skipped":e.to_string()}))
-    });
     Managers::publish(project, previous, &bytes)?;
     let mut answer = json!({"managers":results});
-    if let Some(value) = cargo {
-        answer["cargo_seed"] = value;
-    }
-    if empty && !use_cargo {
+    if empty {
         answer["hint"] = json!(
             "Declare your tools under dependencies in .graftconfig, then run git graft deps setup"
         );
@@ -572,9 +544,6 @@ pub(crate) fn attach(project: &Project, checkout: &Path) -> Vec<Value> {
 /// is later changed, unregistered or purged.
 pub(crate) fn attached_directories(storage: &Value) -> Result<Vec<&str>> {
     let mut directories = Vec::new();
-    if storage["cargo_seed"].get("target_identity").is_some() {
-        directories.push("target");
-    }
     if storage["dependencies"]["status"] == "attached" {
         directories.push("node_modules");
     }

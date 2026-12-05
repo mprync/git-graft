@@ -11,7 +11,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Full grafts reuse dependency caches by default. Configure additional caches and installed dependency directories in project settings.
 - Activate changes to checked-in dependency settings with `git graft deps setup`.
 - Require dependency sharing for full grafts with `graft.requireDependencySharing`.
-- Full grafts of locked Rust projects reuse compiled libraries. In a five-library benchmark, ten warm grafts recompiled zero registry libraries versus 50 from a cold cache.
 
 ## [0.4.0] - 2026-12-03
 
