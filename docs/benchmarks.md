@@ -4,30 +4,40 @@ These measurements compare Graft and Git worktrees for checkout speed, disk use,
 
 ## Concurrent dependency sharing
 
-![Wall time, CPU time and peak process RSS for ten concurrent Graft and worktree workflows across five languages](assets/dependency-sharing.png)
+![Wall time, CPU time and peak process RSS for ten concurrent Graft and worktree workflows under different cache configurations](assets/dependency-sharing.png)
 
 Each batch starts ten tasks against one prepared checkout. Git registers worktree metadata one at a time with `--no-checkout` to avoid metadata races. A separate `git restore` materializes the worktree files in parallel. Graft adds, installs, independent edits, builds, and tests run concurrently. The chart shows medians from four batches per method on macOS/APFS. The order alternates across rounds. Downloads and initial dependency preparation happen before timing.
 
-Reusing the SQLite library brought the batch from 16.26 s to 1.12 s, CPU time from 95.89 s to 4.84 s, and peak process RSS from 2,588 MiB to 124 MiB. JavaScript was slightly faster and used less CPU and memory. Python used 75% less peak process RSS and took longer. Rust recorded 140 compiler-cache hits in each batch for both methods.
+- **C and SQLite** went from 16.26 s to 1.12 s by reusing one compiled library across ten tasks. CPU time fell from 95.89 s to 4.84 s and peak process RSS from 2,588 MiB to 124 MiB. The worktree setup compiles the library separately in each checkout.
+- **JavaScript** went from 2.70 s to 2.54 s. The individual batch times overlap, and the median CPU time and peak process RSS each fell by 9%.
+- **Python** went from 1.66 s to 2.32 s. Peak process RSS fell by 75% and CPU time rose by 30%.
+- **Rust** went from 16.47 s to 17.80 s, with overlapping batch times and 140 compiler-cache hits per batch in both methods.
 
 | Workload | What both methods share | What Graft attaches |
 | --- | --- | --- |
 | JavaScript, React and Vite | A warm npm package cache | The prepared `node_modules/` tree |
 | Python and NumPy | A local wheel | The prepared dependency-only `vendor/` directory |
 | C and SQLite | The same verified SQLite source | A precompiled static SQLite library |
-| C# and .NET | The same warm NuGet store, with the feed empty during builds | — |
 | Rust and Cargo | The same warm crate downloads and `sccache` store, with cache hits verified in both arms | — |
 
-The worktree tasks run `npm ci`, install the local Python wheel, or compile SQLite in each checkout where applicable. The Graft tasks declare those directories through `dependencies` and verify that each attachment is a private copy. C# and Rust exercise caches reported by Graft and use the same native stores in both arms to measure checkout and build overhead under equivalent caching.
+The worktree tasks run `npm ci`, install the local Python wheel, or compile SQLite in each checkout where applicable. The Graft tasks declare those directories through `dependencies` and check the attachment receipt. Rust uses the cache paths reported by Graft in both arms. The original .NET run skipped explicit NuGet cache setup and the empty-feed check. Its samples are marked in the raw results and omitted from the chart.
 
 CPU time is the sum of user and system CPU time across the batch’s child processes. Peak RSS is the largest sampled sum of resident memory across those processes, including the Rust compiler cache server. It can count shared pages more than once. The samples and exact tool versions are available in the [raw results](measurements/macos-arm64/dependency-sharing.json).
 
-Run from the repository root on macOS/APFS with Git, Rust, sccache, Node 24.5 or newer with npm, Python 3.11–3.14 with pip, a C toolchain, and a .NET 8 or newer SDK. The fixture setup downloads dependencies before the measured builds.
+Run from the repository root on macOS/APFS with Git, Rust, sccache, Node 24.5 or newer with npm, Python 3.11–3.14 with pip, a C toolchain, and a .NET 8 or newer SDK. The fixture setup downloads dependencies before the measured builds. The corrected .NET fixture gives both arms the NuGet store reported by Graft and uses an empty package source during timed builds.
 
 ```sh
 cargo build --release --locked --bin git-graft && npm run bench:sharing
 uv run --no-project --with matplotlib==3.10.8 python scripts/charts/dependency-sharing.py target/e2e/sharing-bench.json docs/assets/dependency-sharing.png
 ```
+
+### Attachment versus per-graft install
+
+A second run used full grafts on both sides. Running the ordinary install or compilation in each graft took 13.30 s for SQLite and 3.05 s for JavaScript. Attaching a prepared directory brought those batches to 0.99 s and 2.22 s, respectively. SQLite used less CPU time and peak process RSS. JavaScript used 17% less CPU time, and its peak process RSS rose by 9%. [Raw results](measurements/macos-arm64/dependency-sharing-graft-control.json)
+
+For NumPy, attachment increased wall time from 2.04 s to 2.21 s and reduced peak process RSS from 607 MiB to 183 MiB. The median task spent 1.87 s checking out and attaching NumPy, compared with 0.52 s to check out and 1.16 s to install from the local wheel. The corrected .NET fixture built successfully with the package feed empty. .NET and Rust had similar wall times across the two Graft configurations with their native stores held constant.
+
+Use `npm run bench:sharing -- --baseline graft-install` to reproduce this comparison. The baseline uses `--no-deps` and runs the ordinary install from the same warm cache for workloads that need an install directory. The report records per-task checkout and install times alongside batch wall time, CPU, and peak process RSS.
 
 ## Checkout speed
 

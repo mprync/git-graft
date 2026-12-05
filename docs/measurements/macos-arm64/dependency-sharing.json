@@ -215,6 +215,7 @@
       }
     },
     "csharp": {
+      "validation_issue": "The fixture skipped its explicit NuGet cache setup and empty-feed check. Timing is retained for reference and excluded from the comparison.",
       "tools": {
         "Newtonsoft.Json": "13.0.4",
         "dotnet": "10.0.402"

@@ -251,7 +251,7 @@ def setup(f, name):
                 f.command(args)
         finally:
             source.write_text(original)
-    if name == "dotnet":
+    if name == "csharp":
         f.env["NUGET_PACKAGES"] = config["NUGET_PACKAGES"]
         feed = f.root / "nuget-feed"
         feed.mkdir()
@@ -266,10 +266,12 @@ def setup(f, name):
 
 def workflow(f, arm, repeat, index, checkout_lock):
     name = f"{arm}-{repeat}-{index}"
-    if arm == "graft":
-        result = f.graft("add", name)
+    checkout_started = perf_counter()
+    if arm != "worktree":
+        args = ["--no-deps"] if arm == "graft-install" else []
+        result = f.graft("add", name, *args)
         path = Path(result["path"])
-        if f.install:
+        if arm == "graft" and f.install:
             [receipt] = result["storage"]["registered_dependencies"]
             assert receipt["status"] == "attached", receipt
     else:
@@ -279,14 +281,19 @@ def workflow(f, arm, repeat, index, checkout_lock):
         with checkout_lock:
             f.command(["git", "worktree", "add", "-q", "--detach", "--no-checkout", path, "HEAD"])
         f.command(["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", "."], path)
+    checkout_seconds = perf_counter() - checkout_started
+    install_started = perf_counter()
+    if arm != "graft":
         for command in f.install:
             f.command(command, path)
+    install_seconds = perf_counter() - install_started
     source = path / f.source
     source.write_text(source.read_text().replace(MARKER, str(index)))
     env = {**f.env, "BENCH_AGENT": str(index)}
     for command in f.verify:
         argv = [str(arg).replace("{agent}", str(index)) for arg in command]
         f.command(argv, path, env)
+    return checkout_seconds, install_seconds
 
 
 def process_rss(stop, samples, sampling_cpu):
@@ -330,8 +337,7 @@ def batch(f, arm, repeat, agents):
             checkout_lock = Lock()
             with ThreadPoolExecutor(max_workers=agents) as workers:
                 jobs = [workers.submit(workflow, f, arm, repeat, i + 1, checkout_lock) for i in range(agents)]
-                for job in jobs:
-                    job.result()
+                timings = [job.result() for job in jobs]
             if f.use_sccache:
                 stats = json.loads(f.command(["sccache", "--show-stats", "--stats-format", "json"]))["stats"]
     finally:
@@ -339,7 +345,9 @@ def batch(f, arm, repeat, agents):
         observer.join()
     sample = {"wall_seconds": round(perf_counter() - started, 4),
               "cpu_seconds": round(cpu_time() - cpu - sum(sampling_cpu), 4),
-              "peak_rss_mib": round(max(peak_samples) / 1024, 2)}
+              "peak_rss_mib": round(max(peak_samples) / 1024, 2),
+              "median_task_checkout_seconds": round(median(t[0] for t in timings), 4),
+              "median_task_install_seconds": round(median(t[1] for t in timings), 4)}
     if f.use_sccache:
         hits = stats["cache_hits"]["counts"].get("Rust", 0)
         assert hits >= agents, f"expected Rust compiler cache hits, got {hits}"
@@ -358,6 +366,8 @@ def main():
     parser.add_argument("--tools", nargs="+", choices=FIXTURES, default=list(FIXTURES))
     parser.add_argument("--agents", type=int, default=10)
     parser.add_argument("--rounds", type=int, default=4)
+    parser.add_argument("--baseline", choices=("worktree", "graft-install"), default="worktree",
+                        help="Compare attachment with a worktree or a fresh graft using the normal install")
     args = parser.parse_args()
     assert args.agents > 0 and args.rounds > 0
     assert platform.system() == "Darwin", "the benchmark requires macOS/APFS"
@@ -379,17 +389,19 @@ def main():
                         "GIT_GRAFT_NO_CLEANUP": "1"})
             fixture = Fixture(root, binary, env)
             preparation_seconds = setup(fixture, name)
-            samples = {"worktree": [], "graft": []}
+            samples = {args.baseline: [], "graft": []}
             for repeat in range(args.rounds):
-                order = ("worktree", "graft") if repeat % 2 == 0 else ("graft", "worktree")
+                order = (args.baseline, "graft") if repeat % 2 == 0 else ("graft", args.baseline)
                 for arm in order:
                     samples[arm].append(batch(fixture, arm, repeat, args.agents))
             summary = {arm: {key: median([sample[key] for sample in rows]) for key in rows[0]}
                        for arm, rows in samples.items()}
             results[name] = {"tools": fixture.inputs, "preparation_seconds": preparation_seconds,
                              "samples": samples, "median": summary}
+    scheduling = ("worktree metadata registration is serial; file checkout is parallel in both methods"
+                  if args.baseline == "worktree" else "both arms create full grafts in parallel")
     report = {"agents": args.agents, "rounds": args.rounds, "rss_sampling_seconds": SAMPLE_SECONDS,
-              "checkout_scheduling": "worktree metadata registration is serial; file checkout is parallel in both methods",
+              "baseline": args.baseline, "checkout_scheduling": scheduling,
               "platform": f"macOS {platform.mac_ver()[0]} / APFS", "machine": run(["sysctl", "-n", "machdep.cpu.brand_string"]),
               "logical_cpus": os.cpu_count(), "ram_gib": int(run(["sysctl", "-n", "hw.memsize"])) / 2**30,
               "git": run(["git", "--version"]), "binary_sha256": sha256(binary.read_bytes()).hexdigest(),
