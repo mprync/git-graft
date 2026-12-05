@@ -885,6 +885,12 @@ impl Project {
             || fs::read_dir(&records)?.next().transpose()?.is_some())
     }
 
+    /// A full add may need the package cache on the first use of this project.
+    /// Create it under the same ownership rules as explicit setup.
+    pub(crate) fn prepare_cache_root(&self) -> Result<()> {
+        self.init_cache_directory(&self.state.join("cache"))
+    }
+
     /// Mark only directories Graft creates. Legacy unmarked caches remain usable.
     fn init_cache_directory(&self, path: &Path) -> Result<()> {
         match create_private_dir(path) {

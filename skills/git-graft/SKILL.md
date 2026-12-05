@@ -18,7 +18,7 @@ A result of `graft_add` or `graft_restore` can also carry a `remotes` array: the
 
 Use cache-only registration for package downloads. For installed-file reuse, a user can register a trusted relocatable directory with every tracked install input and a key for external toolchain settings. Use the registration result and the next compatible `graft_add` attachment receipt to verify reuse. [Registration arguments and examples](../../docs/operations.md#register-a-package-manager). `deps share` needs a single-package npm project whose lockfile pins registry packages only; workspaces, overrides and linked or bundled packages are refused with `dependencies_not_shareable`. [What can be shared](../../docs/operations.md#what-can-be-shared)
 
-Apply a project’s shared dependency settings once with `git graft deps setup` from its primary checkout. Run normal builds through `graft_exec` to pick up every configured cache variable, including inside wrappers. A full `graft_add` can also attach private copies of compatible dependency directories for terminal builds. Check `storage.registered_dependencies` or, for compiled Cargo libraries, `storage.cargo_seed`. [Setup and examples](../../docs/operations.md#share-dependencies-across-grafts)
+Use an ordinary full `graft_add`. Dependency sharing follows the owner’s policy automatically. Run builds through `graft_exec`, or launch the agent under `git graft exec` so child shells inherit its caches. When a checked-in policy needs activation, report that to the repository owner. [Defaults and policy](../../docs/operations.md#share-dependencies-across-grafts)
 
 ## Take turns on something every graft shares
 

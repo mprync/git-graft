@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- `git graft deps setup` shares package caches and reusable dependency directories across grafts for any tool. Machine-wide cache defaults work across projects. Ten concurrent Rust grafts took 1.6–1.9 s warm versus 10–16 s cold in a five-library fixture.
+- Full grafts reuse dependencies by default. Add any tool’s cache or installed libraries through project settings. Owners can enforce sharing with `graft.requireDependencySharing`. Ten Rust grafts recompiled zero registry libraries versus 50 cold.
 
 ## [0.4.0] - 2026-12-03
 

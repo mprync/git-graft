@@ -573,6 +573,20 @@ impl Seed {
         Ok(manifest.len())
     }
 
+    /// A plain build may have added full libraries after a check-only seed.
+    /// An attached but never built graft has no Cargo build lock file.
+    pub(crate) fn wants_donor(&self, build: &Path) -> bool {
+        if !build.join("debug/.cargo-build-lock").is_file()
+            && !build.join("debug/.cargo-lock").is_file()
+        {
+            return false;
+        }
+        let published = fs::metadata(self.root.join(&self.generation))
+            .and_then(|m| m.modified())
+            .ok();
+        last_unit_change(build).is_some_and(|changed| published.is_none_or(|time| changed >= time))
+    }
+
     pub(crate) fn try_donor(&self, cache: &Path, checkout: &Path, build: &Path) -> Result<usize> {
         ensure!(build_index(build).is_dir(), "no completed build");
         let donor = Self::for_checkout(cache, checkout)?;
@@ -718,12 +732,16 @@ pub(crate) fn direct(
         let attached = (|| {
             let root = project.state.join("cache");
             let consumer = Seed::for_checkout(&root, checkout)?;
+            let primary = project.repo.join("target");
+            if consumer.wants_donor(&primary) {
+                let _ = consumer.try_donor(&root, &project.repo, &primary);
+            }
+            try_active_donors(&consumer);
             if !consumer.populated() {
-                if consumer
-                    .try_donor(&root, &project.repo, &project.repo.join("target"))
-                    .is_err()
-                {
-                    try_active_donors(&consumer);
+                // Concurrent first-time adds can all arrive during the same
+                // publication. Wait for that snapshot, never for a Cargo build.
+                if let Ok(lock) = cache::open_no_follow(&consumer.root.join("publisher.lock")) {
+                    lock.lock_shared()?;
                 }
                 ensure!(
                     consumer.populated(),

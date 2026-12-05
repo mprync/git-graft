@@ -196,8 +196,6 @@ const cargoCase: Scenario = {
     delete ctx.env.CARGO_BUILD_BUILD_DIR;
     delete ctx.env.CARGO_TARGET_DIR;
     delete ctx.env.CARGO_BUILD_TARGET_DIR;
-    const setup = ctx.cli(['deps','setup']);
-    assert.equal(record(setup.cargo_seed).enabled,true);
     const donor = ctx.spawn('cargo-producer');
     const args = ['test','--locked','--offline','--lib','--message-format=json'];
     const built = ctx.command('cargo',args,donor.path);

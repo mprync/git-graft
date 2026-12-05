@@ -48,7 +48,8 @@ impl Runtime {
         prepare: bool,
     ) -> Result<()> {
         self.dependency_env = crate::package_manager::environment(project, prepare)?;
-        self.cargo_seeds = self.workspace.join("Cargo.toml").is_file()
+        self.cargo_seeds = self.workspace.join("Cargo.lock").is_file()
+            && self.workspace.join("Cargo.toml").is_file()
             && crate::package_manager::cargo_seed_enabled(project);
         if self.cargo_seeds
             && let Some(target) = cargo_seed::private_target(&self.workspace, storage)

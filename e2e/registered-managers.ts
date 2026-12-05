@@ -69,6 +69,8 @@ export const cases: Scenario[] = [{
     ctx.git(['config','--global','--add','graft.sharedCacheEnv','COMPILER_TEST_CACHE']);
     ctx.cli(['deps','manager','add','manual-tool']);
     const setup = () => ctx.cli(['deps','setup']);
+    const refused = ctx.fail(['add','unconfigured-policy']);
+    assert(JSON.stringify(refused).includes('dependency policy needs activation'));
     const cold = setup();
     assert(Array.isArray(cold.managers));
     assert(cold.managers.every(item=>objectResult(objectResult(item).install).status==='pending'));
@@ -86,7 +88,8 @@ export const cases: Scenario[] = [{
     const env = (w: typeof first) => objectResult(ctx.cli(['status',String(w.result.name),'--env']).dependency_cache_env);
     assert.deepEqual(env(first),env(second));
     const vars = env(first);
-    assert.equal(new Set(Object.values(vars)).size,3);
+    assert.equal(new Set(Object.values(vars)).size,Object.keys(vars).length);
+    assert(typeof vars.NUGET_PACKAGES === "string" && typeof vars.GOCACHE === "string");
     const script = "const fs=require('node:fs'), p=require('node:path'); const file=p.join(process.env.COMPILER_TEST_CACHE,'item'); if(process.argv[1]) fs.writeFileSync(file,process.argv[1]); process.stdout.write(JSON.stringify([process.env.FRONTEND_CACHE,process.env.PYTHON_TEST_CACHE,fs.readFileSync(file,'utf8')]));";
     for (const [i,w] of [first,second].entries()) {
       const result = ctx.cli(['exec',String(w.result.name),'--lease',w.lease,'--',process.execPath,'-e',script,...(i===0?['once']:[])]);
@@ -117,10 +120,43 @@ export const cases: Scenario[] = [{
     assert.deepEqual(env(first),vars);
     writeFileSync(config,JSON.stringify({dependencies:[]}));
     setup();
-    assert.deepEqual(env(second),{COMPILER_TEST_CACHE:vars.COMPILER_TEST_CACHE});
+    const after = env(second);
+    assert.equal(after.FRONTEND_CACHE,undefined);
+    assert.equal(after.PYTHON_TEST_CACHE,undefined);
+    assert.equal(after.COMPILER_TEST_CACHE,vars.COMPILER_TEST_CACHE);
     const remaining=ctx.cli(['deps','manager','list']).managers;
     assert(Array.isArray(remaining));
     assert.deepEqual(remaining.map(item=>objectResult(item).manager),['manual-tool']);
+  },
+}, {
+  name: 'ordinary grafts follow local dependency policy and enforce a required full checkout',
+  async run(ctx) {
+    writeFileSync(join(ctx.repo,'.graftconfig.local'),JSON.stringify({dependencies:[
+      {manager:'example', cache_env:'EXAMPLE_CACHE'}
+    ]}));
+    const first=ctx.spawn('defaults-first');
+    const cacheEnv=(w: typeof first)=>objectResult(ctx.cli(['status',String(w.result.name),'--env']).dependency_cache_env);
+    const env=cacheEnv(first);
+    assert.equal(typeof env.EXAMPLE_CACHE,'string');
+    assert.equal(typeof env.NUGET_PACKAGES,'string');
+    const second=ctx.spawn('defaults-second');
+    assert.deepEqual(cacheEnv(second),env);
+    ctx.git(['config','graft.requireDependencySharing','true']);
+    const refused=ctx.fail(['add','no-sharing','--no-deps']);
+    assert(JSON.stringify(refused).includes('requires dependency sharing'));
+    assert.deepEqual(cacheEnv(ctx.spawn('required-full')),env);
+    await withClient(ctx,true,async client=>{
+      await initialize(client);
+      const graft=await call(client,'graft_add',{name:'required-mcp',request_id:randomUUID()});
+      const child=await call(client,'graft_exec',{name:graft.name,lease:graft.lease,
+        argv:[process.execPath,'-p','process.env.EXAMPLE_CACHE']});
+      assert.equal(String(child.stdout).trim(),env.EXAMPLE_CACHE);
+    });
+    await withClient(ctx,false,async client=>{
+      await initialize(client);
+      const denied=await call(client,'graft_add',{name:'required-readonly',request_id:randomUUID()},true);
+      assert(JSON.stringify(denied).includes('requires dependency sharing'));
+    });
   },
 }, {
   name: 'land commit refuses a Unicode case-renamed registered installation',

@@ -208,6 +208,18 @@ fn tracked(dir: &Path, name: &str) -> Result<bool> {
     Ok(!listed.is_empty())
 }
 
+/// An untracked local dependency plan follows the same ownership rules as
+/// local hooks. A repository-supplied plan is activated by explicit setup.
+pub(crate) fn owner_dependency_plan(config: &Config) -> Result<bool> {
+    if !config.dependencies_local || (config.above && !OWNER_CHECKED) {
+        return Ok(false);
+    }
+    match &config.dir {
+        Some(dir) => Ok(!tracked(dir, LOCAL)?),
+        None => Ok(false),
+    }
+}
+
 /// The SHA-256 of the file at `path`, or `None` when it cannot be read.
 fn file_digest(path: &Path) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;

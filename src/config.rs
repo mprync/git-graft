@@ -128,6 +128,7 @@ pub(crate) struct Listed {
 pub(crate) struct Config {
     /// Dependency settings applied only by an explicit `deps setup`.
     pub dependencies: Vec<crate::api::Dependency>,
+    pub dependencies_local: bool,
     /// The include patterns a graft copies when a request names none.
     pub include: Vec<String>,
     /// The files whose `include` lists supplied a pattern, named as
@@ -1153,6 +1154,7 @@ fn merge(shared: Option<Part>, local: Option<Part>, names: &Names<'_>) -> Result
     let mut config = Config::default();
     let shared = shared.unwrap_or_default();
     let local = local.unwrap_or_default();
+    config.dependencies_local = local.dependencies.is_some();
     config.dependencies = local
         .dependencies
         .or(shared.dependencies)

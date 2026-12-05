@@ -264,6 +264,29 @@ fn spawn(
         storage::validate_sparse(origin, &oid, &args.sparse)?;
         Some(oid)
     };
+    if populated && args.sparse.is_empty() {
+        if args.no_deps {
+            let setting = git::raw(
+                &p.repo,
+                &[
+                    "config",
+                    "--bool",
+                    "--get",
+                    "graft.requireDependencySharing",
+                ],
+            )?;
+            ensure!(
+                setting.status.success() || setting.status.code() == Some(1),
+                "invalid graft.requireDependencySharing setting"
+            );
+            ensure!(
+                setting.stdout != b"true\n",
+                "project policy requires dependency sharing for full grafts"
+            );
+        } else {
+            crate::package_manager::on_add(p, &config)?;
+        }
+    }
     let source = source?;
     crate::trace::mark("preflight");
     let local = history == api::History::Local && cfg!(target_os = "macos");
@@ -317,7 +340,10 @@ fn spawn(
             && !args.no_deps
             && (origin.join("Cargo.toml").is_file() || p.repo.join("Cargo.toml").is_file())
             && crate::package_manager::cargo_seed_enabled(p))
-        .then(|| crate::cache::prepare_package_roots(p)),
+        .then(|| {
+            p.prepare_cache_root()?;
+            crate::cache::prepare_package_roots(p)
+        }),
         include: include.as_ref(),
         locked: args.lock.then(|| args.reason.unwrap_or_default()),
     };
@@ -698,15 +724,14 @@ fn receipt(p: &Project, r: &Record) -> Result<Value> {
 /// A plain terminal build has no completion callback. On a cold add, look
 /// for a completed build in a live graft. Never wait on a building or retiring donor.
 fn seed_from_active(p: &Project, seed: &crate::runtime::cargo_seed::Seed) {
-    let Ok(active) = registry::list(p) else {
+    let Ok(active) = registry::records(p) else {
         return;
     };
     let cache = p.state.join("cache");
     for candidate in active {
         if candidate.status != Status::Active
-            || !candidate.available
             || candidate.storage["cargo_seed"]["target_identity"].is_null()
-            || !crate::runtime::cargo_seed::build_index(&candidate.path.join("target")).is_dir()
+            || !seed.wants_donor(&candidate.path.join("target"))
         {
             continue;
         }
@@ -720,7 +745,9 @@ fn seed_from_active(p: &Project, seed: &crate::runtime::cargo_seed::Seed) {
             && r.status == Status::Active
             && registry::verify(p, &r).is_ok()
             && let Some(target) = crate::runtime::cargo_seed::private_target(&r.path, &r.storage)
-            && seed.try_donor(&cache, &r.path, &target).is_ok()
+            && seed
+                .try_donor(&cache, &r.path, &target)
+                .is_ok_and(|count| count > 0)
         {
             break;
         }
@@ -1289,7 +1316,7 @@ pub(crate) fn run_found(
                 location.is_none(),
                 "set up shared dependencies from the primary checkout"
             );
-            return crate::package_manager::setup(p, &Config::read(&p.repo)?.dependencies);
+            return crate::package_manager::setup(p, &Config::read(&p.repo)?.dependencies, true);
         }
         Command::SeedLayer(a) => return engine::seed_layer(p, a),
         Command::Drop(a) => {

@@ -124,13 +124,19 @@ Adding a package in one graft changes that graft’s declarations and resolved v
 
 ## Share dependencies across grafts
 
-Tools that understand a cache environment variable can share a project-scoped store on any filesystem. To share a tool’s cache across agents in every project on this machine, set its documented variable once. For example:
+An ordinary full `git graft add` applies dependency sharing. Managed commands receive the project’s caches, and eligible installed or compiled dependencies attach during graft creation. npm, pnpm, Bun and uv have built-in runtime cache paths. NuGet, Go and pip receive `NUGET_PACKAGES`, `GOCACHE`, `GOMODCACHE` and `PIP_CACHE_DIR` automatically. A locked Cargo project can reuse a completed host debug build with no setup command.
+
+To give every shell command issued by an agent the same cache environment, launch the agent through `git graft exec NAME --lease TOKEN -- PROGRAM`. A launcher that starts processes itself can obtain the configured cache variables from `git graft status NAME --env` under `dependency_cache_env`. An unrelated terminal started outside Graft keeps its own environment. Attached directories are already present for terminal builds.
+
+The repository owner can enforce sharing for full grafts with `git config --local graft.requireDependencySharing true`, or use `--global` to enforce it on this machine. In that mode a full `add --no-deps` is refused, including a full MCP add from a host without execution permission. A cold cache still permits a normal build. Sparse and empty grafts keep their source-only behavior.
+
+For another tool with a concurrent cache, add its documented variable once. For example:
 
 ```sh
-git config --global --add graft.sharedCacheEnv NUGET_PACKAGES
+git config --global --add graft.sharedCacheEnv CCACHE_DIR
 ```
 
-Each project gets its own directory for each variable. A project declaration takes precedence over the machine default for the same variable. Managed commands, including wrappers and their child processes, inherit it. Only point a shared cache variable at a store the tool supports using concurrently. Keep application binaries, generated project files, and other mutable build output private. A tool without a concurrent store can reuse a snapshot of its installed dependencies instead.
+Each project gets its own directory per variable. A project declaration takes precedence over the machine default for that variable. Keep application binaries, generated project files and other mutable outputs private. Tools without concurrent stores can reuse relocatable dependency directories.
 
 For a team or a project with several tools, commit its settings under `dependencies` in the primary checkout’s `.graftconfig`. This example shares a package cache for .NET and an already-compiled native dependency directory for C consumers:
 
@@ -148,15 +154,15 @@ For a team or a project with several tools, commit its settings under `dependenc
 }
 ```
 
-Run **`git graft deps setup`** in the primary checkout. The example names are project-defined. A new tool needs no changes to Graft. A tool that takes a cache flag can declare `cache_args`, such as `["-Dmaven.repo.local={cache}"]`. Flags apply to commands selecting that manager. Environment variables apply to all managed commands, including MCP `graft_exec`. `git graft status NAME --env` lists them under `dependency_cache_env`.
+The repository owner activates these checked-in settings once with **`git graft deps setup`** in the primary checkout. A full graft refuses a new or changed team policy until it is activated. For a machine-owned policy, put the same list in an untracked `.graftconfig.local` instead. The next full add applies it automatically. The example names are project-defined. A new tool needs no changes to Graft. A tool that takes a cache flag can declare `cache_args`, such as `["-Dmaven.repo.local={cache}"]`. Flags apply to commands selecting that manager. Environment variables apply to all managed commands, including MCP `graft_exec`. `git graft status NAME --env` lists them under `dependency_cache_env`.
 
 For an `install_dir`, declare every tracked input and use a key covering the toolchain, ABI and options. The directory must be ignored, relocatable and contain only reusable dependencies. After the primary install or dependency build finishes, run setup to capture it. If the directory is missing, setup reports `pending` and still configures the caches. Run setup again after the install completes. Matching full grafts on a copy-on-write filesystem get a private writable copy automatically, usable from a plain terminal. With a different lockfile or an unsupported filesystem, run the ordinary install in the graft.
 
-Run setup again to apply config edits. It replaces registrations it previously managed and preserves separate manual registrations. An empty list clears the configured entries. A `dependencies` list in `.graftconfig.local` overrides the shared list. Uninstalling a machine default uses Git’s usual config command, for example `git config --global --unset-all graft.sharedCacheEnv NUGET_PACKAGES`.
+Run setup again to activate edits to a checked-in policy. It replaces registrations it previously managed and preserves separate manual registrations. An empty list clears the configured entries. A `dependencies` list in `.graftconfig.local` overrides the shared list. Uninstalling a machine default uses Git’s usual config command, for example `git config --global --unset-all graft.sharedCacheEnv CCACHE_DIR`.
 
 ### Cargo build reuse
 
-When the primary checkout contains a root `Cargo.toml`, setup also checks Cargo’s effective build directory for completed registry libraries. An explicit `cargo` registration or declared install under `target` takes precedence. A cold project can use its first successful managed build as the producer.
+Locked Cargo projects use dependency seeds by default. To import from a custom primary build directory, setup asks Cargo for its effective path. An explicit `cargo` registration or declared install under `target` takes precedence. A cold project can use its first successful managed build as the producer.
 
 Run the usual command through `git graft exec NAME --lease TOKEN -- cargo test --locked` or MCP `graft_exec`. Wrappers such as project test scripts work too. Each graft has independent mutable build and artifact directories. Managed Cargo commands in this mode inherit your Cargo home, compiler wrappers and incremental settings, so they use the same registry sources and compiler configuration as a terminal. Look for `cargo_seed.attachment` and `cargo_seed.publication` on the command result. A count is the number of files copied. A skipped operation gives its reason and the command still returns its own exit status.
 
