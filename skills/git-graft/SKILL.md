@@ -18,6 +18,8 @@ A result of `graft_add` or `graft_restore` can also carry a `remotes` array: the
 
 Use cache-only registration for package downloads. For installed-file reuse, a user can register a trusted relocatable directory with every tracked install input and a key for external toolchain settings. Use the registration result and the next compatible `graft_add` attachment receipt to verify reuse. [Registration arguments and examples](../../docs/operations.md#register-a-package-manager). `deps share` needs a single-package npm project whose lockfile pins registry packages only; workspaces, overrides and linked or bundled packages are refused with `dependencies_not_shareable`. [What can be shared](../../docs/operations.md#what-can-be-shared)
 
+Use an ordinary full `graft_add`. Dependency sharing follows the owner’s policy automatically. Run builds through `graft_exec`, or launch the agent under `git graft exec` so child shells inherit its caches. When a checked-in policy needs activation, report that to the repository owner. [Defaults and policy](../../docs/operations.md#share-dependencies-across-grafts)
+
 ## Take turns on something every graft shares
 
 A graft has its own files, but a project can have one development server on a fixed port, one local database or one device. Before you use such a thing, take a turn on it. Graft does nothing to the resource itself: it only records whose turn it is, so the turn works when every agent asks. Your MCP session holds the turn, so you give no lease, and the turn ends when the session does.

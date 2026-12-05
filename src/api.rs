@@ -40,7 +40,7 @@ pub struct Spawn {
     #[arg(long, value_name = "DIR")]
     #[serde(default)]
     pub sparse: Vec<String>,
-    /// Leave out the project's registered shared install.
+    /// Skip attaching shared installed and compiled dependencies.
     #[arg(long)]
     #[serde(default)]
     pub no_deps: bool,
@@ -163,10 +163,10 @@ pub struct Exec {
     pub argv: Vec<String>,
 }
 
-/// Register a package manager's cache and optional reusable install.
-#[derive(Debug, Args, Deserialize, Serialize)]
+/// Dependency sharing settings for one tool, used by the CLI and .graftconfig.
+#[derive(Debug, PartialEq, Eq, Args, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct RegisterManager {
+pub struct Dependency {
     /// Portable manager ID; used to select this registration for execution.
     pub manager: String,
     /// Environment variable to receive the project-scoped cache path.
@@ -186,6 +186,15 @@ pub struct RegisterManager {
     /// Compatibility key covering ABI, toolchain and other install settings.
     #[arg(long)]
     pub key: Option<String>,
+}
+
+/// Register a package manager's cache and optional reusable install.
+#[derive(Debug, Args, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterManager {
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub dependency: Dependency,
     /// Source graft for the install; omit to use the primary checkout. Requires --lease.
     #[arg(long = "graft", value_name = "NAME")]
     pub workspace: Option<String>,
@@ -228,8 +237,14 @@ mod manager_tests {
         ])
         .unwrap()
         .args;
-        assert_eq!(parsed.cache_args, ["--cache-dir={cache}", "{cache}"]);
-        assert_eq!(parsed.inputs, ["requirements.txt", "pyproject.toml"]);
+        assert_eq!(
+            parsed.dependency.cache_args,
+            ["--cache-dir={cache}", "{cache}"]
+        );
+        assert_eq!(
+            parsed.dependency.inputs,
+            ["requirements.txt", "pyproject.toml"]
+        );
         let json = serde_json::to_value(parsed).unwrap();
         assert!(json.get("cache_args").is_some());
         assert!(json.get("inputs").is_some());
@@ -241,7 +256,7 @@ mod manager_tests {
             serde_json::from_value(json!({"name":"a","lease":"l","argv":["pwd"]})).unwrap();
         assert!(exec.manager.is_none());
         let args: RegisterManager = serde_json::from_value(json!({"manager":"pip"})).unwrap();
-        assert!(args.cache_args.is_empty() && args.inputs.is_empty());
+        assert!(args.dependency.cache_args.is_empty() && args.dependency.inputs.is_empty());
     }
 }
 

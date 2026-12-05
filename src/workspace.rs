@@ -46,6 +46,7 @@ pub enum Command {
     Exec(api::Exec),
     RegisterManager(api::RegisterManager),
     ListManagers,
+    SetupDependencies,
     UnregisterManager(api::ManagerName),
     ListHooks,
     /// Record the hooks the repository carries as trusted.
@@ -153,6 +154,8 @@ fn spawn(
     }
     crate::registry::validate_name(&args.name)?;
     let populated = args.orphan.is_none() && !args.no_checkout;
+    let full = populated && args.sparse.is_empty();
+    let share_dependencies = full && !args.no_deps;
     if let Some(patterns) = &args.include {
         include::validate(patterns)?;
         ensure!(
@@ -263,6 +266,29 @@ fn spawn(
         storage::validate_sparse(origin, &oid, &args.sparse)?;
         Some(oid)
     };
+    if full {
+        if args.no_deps {
+            let setting = git::raw(
+                &p.repo,
+                &[
+                    "config",
+                    "--bool",
+                    "--get",
+                    "graft.requireDependencySharing",
+                ],
+            )?;
+            ensure!(
+                setting.status.success() || setting.status.code() == Some(1),
+                "invalid graft.requireDependencySharing setting"
+            );
+            ensure!(
+                setting.stdout != b"true\n",
+                "project policy requires dependency sharing for full grafts"
+            );
+        } else {
+            crate::package_manager::on_add(p, &config)?;
+        }
+    }
     let source = source?;
     crate::trace::mark("preflight");
     let local = history == api::History::Local && cfg!(target_os = "macos");
@@ -310,7 +336,33 @@ fn spawn(
         branch: branch.as_deref(),
         sparse: &args.sparse,
         no_checkout: args.no_checkout,
-        no_deps: args.no_deps,
+        share_dependencies,
+        cargo_cache: (share_dependencies
+            && base.as_deref().is_some_and(|oid| {
+                // Check the selected tree when the invoking checkout cannot
+                // tell us whether cache preparation will be needed.
+                (origin.join("Cargo.toml").is_file() && origin.join("Cargo.lock").is_file())
+                    || git::raw(
+                        origin,
+                        &[
+                            "ls-tree",
+                            "--name-only",
+                            "-z",
+                            oid,
+                            "--",
+                            "Cargo.lock",
+                            "Cargo.toml",
+                        ],
+                    )
+                    .is_ok_and(|out| {
+                        out.status.success() && out.stdout == b"Cargo.lock\0Cargo.toml\0"
+                    })
+            })
+            && crate::package_manager::cargo_seed_enabled(p))
+        .then(|| {
+            p.prepare_cache_root()?;
+            crate::cache::prepare_package_roots(p)
+        }),
         include: include.as_ref(),
         locked: args.lock.then(|| args.reason.unwrap_or_default()),
     };
@@ -459,7 +511,8 @@ struct Creation<'a> {
     branch: Option<&'a str>,
     sparse: &'a [String],
     no_checkout: bool,
-    no_deps: bool,
+    share_dependencies: bool,
+    cargo_cache: Option<Result<()>>,
     /// What to copy from the invoking checkout besides the commit's files.
     include: Option<&'a include::Patterns>,
     /// The lock reason, when the graft is created locked.
@@ -504,7 +557,7 @@ fn create(
     };
     checkout["objects"] = objects;
     crate::trace::mark("checkout");
-    if c.base.is_some() && !c.no_checkout && c.sparse.is_empty() && !c.no_deps {
+    if c.share_dependencies {
         if let Some(deps) = layer::inherit_shared(&r.path, &p.state, &p.repo)? {
             checkout["dependencies"] = deps;
         }
@@ -523,6 +576,17 @@ fn create(
         checkout["included"] =
             include::copy(origin, &r.path, patterns, !c.sparse.is_empty(), &attached)?;
         crate::trace::mark("include");
+    }
+    if let Some(cache) = &c.cargo_cache
+        && r.path.join("Cargo.toml").is_file()
+        && r.path.join("Cargo.lock").is_file()
+    {
+        checkout["cargo_seed"] = match cache {
+            Ok(()) => {
+                crate::runtime::cargo_seed::direct(p, &r.path, |seed| seed_from_active(p, seed))
+            }
+            Err(error) => json!({"skipped":error.to_string()}),
+        };
     }
     r.storage = checkout;
     r.locked.clone_from(&c.locked);
@@ -675,6 +739,39 @@ fn receipt(p: &Project, r: &Record) -> Result<Value> {
     };
     value["archived"] = json!(r.archive.is_some());
     with_attempts(p, r, value)
+}
+
+/// A plain terminal build has no completion callback. On a cold add, look
+/// for a completed build in a live graft. Never wait on a building or retiring donor.
+fn seed_from_active(p: &Project, seed: &crate::runtime::cargo_seed::Seed) {
+    let Ok(active) = registry::records(p) else {
+        return;
+    };
+    let cache = p.state.join("cache");
+    for candidate in active {
+        if candidate.status != Status::Active
+            || candidate.storage["cargo_seed"]["target_identity"].is_null()
+            || !seed.wants_donor(&candidate.path.join("target"))
+        {
+            continue;
+        }
+        let Ok(_hold) = registry::exec_lock(p, &candidate.name) else {
+            continue;
+        };
+        let Ok(r) = registry::load(p, &candidate.name) else {
+            continue;
+        };
+        if r.id == candidate.id
+            && r.status == Status::Active
+            && registry::verify(p, &r).is_ok()
+            && let Some(target) = crate::runtime::cargo_seed::private_target(&r.path, &r.storage)
+            && seed
+                .try_donor(&cache, &r.path, &target)
+                .is_ok_and(|count| count > 0)
+        {
+            break;
+        }
+    }
 }
 
 /// The path the graft `name` had, when `remove` or `merge` replied `reply`
@@ -1214,9 +1311,9 @@ pub(crate) fn run_found(
                 );
                 let _workspace_lock = registry::workspace_lock(p, name)?;
                 registry::verify(p, &source)?;
-                return crate::package_manager::register(p, &source.path, a);
+                return crate::package_manager::register(p, &source.path, &a.dependency);
             }
-            (None, None) => return crate::package_manager::register(p, &p.repo, a),
+            (None, None) => return crate::package_manager::register(p, &p.repo, &a.dependency),
             _ => anyhow::bail!("--graft and --lease must be given together"),
         },
         Command::Status(a) => return report_status(p, &a.name),
@@ -1233,6 +1330,13 @@ pub(crate) fn run_found(
             let added = spawn(p, &origin, args, &lock, builds, hooks, pushing)?;
             cleanup::note(p, false);
             return Ok(added);
+        }
+        Command::SetupDependencies => {
+            ensure!(
+                location.is_none(),
+                "set up shared dependencies from the primary checkout"
+            );
+            return crate::package_manager::setup(p, &Config::read(&p.repo)?.dependencies, true);
         }
         Command::SeedLayer(a) => return engine::seed_layer(p, a),
         Command::Drop(a) => {
@@ -1339,7 +1443,9 @@ pub(crate) fn run_found(
         Command::Env(a) => {
             let r = registry::load(p, &a.name)?;
             registry::verify(p, &r)?;
-            return Ok(Runtime::new(&r.path, &p.state, r.port, &r.id)?.environment());
+            let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            runtime.dependency_settings(p, &r.storage)?;
+            return Ok(runtime.environment());
         }
         Command::Exec(a) => (&a.name, &a.lease),
         Command::AddDep(a) => (&a.name, &a.lease),
@@ -1371,8 +1477,8 @@ pub(crate) fn run_found(
         Command::Exec(a) => {
             ensure!(!a.argv.is_empty(), "program and arguments are required");
             let profile = crate::package_manager::execution(p, a.manager.as_deref(), &a.argv[0])?;
-            crate::cache::prepare_package_roots(p)?;
-            let runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            runtime.dependency_settings(p, &r.storage)?;
             runtime.prepare_private_directory()?;
             drop((lock, builds));
             let hold = exec_lock
@@ -1382,8 +1488,8 @@ pub(crate) fn run_found(
         }
         Command::AddDep(a) => {
             let attached = engine::check_dependency(&r.path, &r.storage["dependencies"], &a)?;
-            crate::cache::prepare_package_roots(p)?;
-            let runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            runtime.dependency_settings(p, &r.storage)?;
             runtime.prepare_private_directory()?;
             drop((lock, builds));
             runtime.install(&a.manager, &a.packages, a.offline, attached)

@@ -860,7 +860,7 @@ impl Registry {
     }
 }
 
-fn records(p: &Project) -> Result<Vec<Record>> {
+pub(super) fn records(p: &Project) -> Result<Vec<Record>> {
     Ok(scan(p)?.records)
 }
 

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Full grafts reuse dependency caches by default. Configure additional caches and installed dependency directories in project settings.
+- Activate changes to checked-in dependency settings with `git graft deps setup`.
+- Require dependency sharing for full grafts with `graft.requireDependencySharing`.
+- Full grafts of locked Rust projects reuse compiled libraries. In a five-library benchmark, ten warm grafts recompiled zero registry libraries versus 50 from a cold cache.
+
 ## [0.4.0] - 2026-12-03
 
 **Upgrade from 0.3.0:** the first cleanup deletes merged archives that hold nothing unmerged. Every other archive is kept 7 days from then (set `recovery_days` in `.graftconfig` to keep them longer). Don't downgrade afterwards.
