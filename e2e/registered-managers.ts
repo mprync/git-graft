@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { objectResult, type Scenario } from './harness.ts';
+import { call, initialize, withClient } from './mcp.ts';
+import { randomUUID } from 'node:crypto';
 
 const manager = 'graft-fixture-manager';
 
@@ -52,6 +54,75 @@ function purgeFixture(ctx: Context) {
 }
 
 export const cases: Scenario[] = [{
+  name: 'one project setup shares caches and independent Python and JavaScript dependency trees',
+  async run(ctx) {
+    const config = join(ctx.repo, '.graftconfig');
+    const tools = [
+      {manager:'frontend', cache_env:'FRONTEND_CACHE', install_dir:'node_modules', inputs:['packages.lock'], key:'js-1'},
+      {manager:'python', cache_env:'PYTHON_TEST_CACHE', install_dir:'vendor/python', inputs:['packages.lock'], key:'py-1'},
+    ];
+    writeFileSync(config, JSON.stringify({dependencies: tools}));
+    writeFileSync(join(ctx.repo,'packages.lock'),'fixture=1\n');
+    writeFileSync(join(ctx.repo,'.gitignore'),'node_modules/\nvendor/python/\n');
+    ctx.git(['add','.']);
+    ctx.git(['commit','-qm','Declare shared dependency inputs']);
+    ctx.git(['config','--global','--add','graft.sharedCacheEnv','COMPILER_TEST_CACHE']);
+    ctx.cli(['deps','manager','add','manual-tool']);
+    const setup = () => ctx.cli(['deps','setup']);
+    const cold = setup();
+    assert(Array.isArray(cold.managers));
+    assert(cold.managers.every(item=>objectResult(objectResult(item).install).status==='pending'));
+    for (const tool of tools) mkdirSync(join(ctx.repo,tool.install_dir),{recursive:true});
+    writeFileSync(join(ctx.repo,'node_modules','fixture.cjs'),'module.exports = 42');
+    writeFileSync(join(ctx.repo,'vendor/python','sample.py'),'value = 42');
+    const warm = setup();
+    assert(Array.isArray(warm.managers) && warm.managers.length === 2);
+    const saved = ctx.cli(['deps','manager','list']);
+    setup();
+    assert.deepEqual(ctx.cli(['deps','manager','list']),saved);
+    const native = objectResult(ctx.cli(['doctor']).source_storage).native_clone === true;
+    const first = ctx.spawn('polyglot-one');
+    const second = ctx.spawn('polyglot-two');
+    const env = (w: typeof first) => objectResult(ctx.cli(['status',String(w.result.name),'--env']).dependency_cache_env);
+    assert.deepEqual(env(first),env(second));
+    const vars = env(first);
+    assert.equal(new Set(Object.values(vars)).size,3);
+    const script = "const fs=require('node:fs'), p=require('node:path'); const file=p.join(process.env.COMPILER_TEST_CACHE,'item'); if(process.argv[1]) fs.writeFileSync(file,process.argv[1]); process.stdout.write(JSON.stringify([process.env.FRONTEND_CACHE,process.env.PYTHON_TEST_CACHE,fs.readFileSync(file,'utf8')]));";
+    for (const [i,w] of [first,second].entries()) {
+      const result = ctx.cli(['exec',String(w.result.name),'--lease',w.lease,'--',process.execPath,'-e',script,...(i===0?['once']:[])]);
+      assert.deepEqual(JSON.parse(String(result.stdout)),[vars.FRONTEND_CACHE,vars.PYTHON_TEST_CACHE,'once']);
+      const receipts = objectResult(w.result.storage).registered_dependencies;
+      assert(Array.isArray(receipts));
+      assert(receipts.every(item=>objectResult(item).status===(native?'attached':'unavailable')));
+    }
+    if (native) {
+      writeFileSync(join(first.path,'node_modules','fixture.cjs'),'module.exports = 99');
+      writeFileSync(join(first.path,'vendor/python','sample.py'),'value = 99');
+      for (const [path,value] of [[first.path,99],[second.path,42],[ctx.repo,42]] as const) {
+        const node = ctx.command(process.execPath,['-p',"require('./node_modules/fixture.cjs')"],path);
+        const python = ctx.command(process.platform==='win32'?'python':'python3',
+          ['-B','-S','-c',"import sys; sys.path.insert(0,'vendor/python'); import sample; print(sample.value)"],path);
+        for (const run of [node,python]) { assert.equal(run.status,0,run.stderr); assert.equal(run.stdout.trim(),String(value)); }
+      }
+    }
+    await withClient(ctx,true,async client=>{
+      await initialize(client);
+      const graft = await call(client,'graft_add',{name:'polyglot-mcp',request_id:randomUUID()});
+      const result = await call(client,'graft_exec',{name:graft.name,lease:graft.lease,argv:[process.execPath,'-e',script]});
+      assert.deepEqual(JSON.parse(String(result.stdout)),[vars.FRONTEND_CACHE,vars.PYTHON_TEST_CACHE,'once']);
+    });
+    // Editing configuration alone cannot reroute subsequent commands.
+    writeFileSync(config,JSON.stringify({dependencies:[tools[0],tools[0]]}));
+    ctx.fail(['deps','setup']);
+    assert.deepEqual(env(first),vars);
+    writeFileSync(config,JSON.stringify({dependencies:[]}));
+    setup();
+    assert.deepEqual(env(second),{COMPILER_TEST_CACHE:vars.COMPILER_TEST_CACHE});
+    const remaining=ctx.cli(['deps','manager','list']).managers;
+    assert(Array.isArray(remaining));
+    assert.deepEqual(remaining.map(item=>objectResult(item).manager),['manual-tool']);
+  },
+}, {
   name: 'land commit refuses a Unicode case-renamed registered installation',
   run(ctx) {
     const probe = join(ctx.root, 'Ä-case-probe');

@@ -126,6 +126,8 @@ pub(crate) struct Listed {
 /// The effective configuration of a project: both files merged.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Config {
+    /// Dependency settings applied only by an explicit `deps setup`.
+    pub dependencies: Vec<crate::api::Dependency>,
     /// The include patterns a graft copies when a request names none.
     pub include: Vec<String>,
     /// The files whose `include` lists supplied a pattern, named as
@@ -454,6 +456,7 @@ fn repository_key(primary: &Path, dir: &Path) -> Result<String> {
 /// repository whose root holds it, or in `repositories` for one below.
 #[derive(Debug, Default)]
 struct Part {
+    dependencies: Option<Vec<crate::api::Dependency>>,
     include: Option<Vec<String>>,
     hooks: Option<Named>,
     remotes: Option<Vec<String>>,
@@ -476,6 +479,10 @@ impl<'de> Deserialize<'de> for Part {
                 let mut part = Part::default();
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
+                        "dependencies" if part.dependencies.is_some() => {
+                            return Err(de::Error::duplicate_field("dependencies"));
+                        }
+                        "dependencies" => part.dependencies = Some(map.next_value()?),
                         "include" if part.include.is_some() => {
                             return Err(de::Error::duplicate_field("include"));
                         }
@@ -495,7 +502,13 @@ impl<'de> Deserialize<'de> for Part {
                         other => {
                             return Err(de::Error::unknown_field(
                                 other,
-                                &["include", "hooks", "remotes", "recovery_days"],
+                                &[
+                                    "dependencies",
+                                    "include",
+                                    "hooks",
+                                    "remotes",
+                                    "recovery_days",
+                                ],
                             ));
                         }
                     }
@@ -532,6 +545,7 @@ impl<'de> Deserialize<'de> for File {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Written {
+            dependencies: Option<Vec<crate::api::Dependency>>,
             #[serde(default)]
             include: Option<Vec<String>>,
             #[serde(default)]
@@ -549,6 +563,7 @@ impl<'de> Deserialize<'de> for File {
         let written = Written::deserialize(deserializer)?;
         Ok(File {
             own: Part {
+                dependencies: written.dependencies,
                 include: written.include,
                 hooks: written.hooks,
                 remotes: written.remotes,
@@ -1138,6 +1153,10 @@ fn merge(shared: Option<Part>, local: Option<Part>, names: &Names<'_>) -> Result
     let mut config = Config::default();
     let shared = shared.unwrap_or_default();
     let local = local.unwrap_or_default();
+    config.dependencies = local
+        .dependencies
+        .or(shared.dependencies)
+        .unwrap_or_default();
     config.recovery = local
         .recovery_days
         .or(shared.recovery_days)

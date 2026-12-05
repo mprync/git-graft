@@ -18,6 +18,7 @@ pub(crate) struct Runtime {
     cache: PathBuf,
     private: PathBuf,
     port: u16,
+    dependency_env: std::collections::BTreeMap<String, PathBuf>,
     cargo_seeds: bool,
     cargo_target: PathBuf,
     cargo_build: PathBuf,
@@ -35,19 +36,27 @@ impl Runtime {
             private,
             cache: state.join("cache"),
             port,
+            dependency_env: Default::default(),
             cargo_seeds: false,
         })
     }
 
-    pub(crate) fn cargo_settings(&mut self, primary: &Path, storage: &Value) {
-        self.cargo_seeds =
-            self.workspace.join("Cargo.toml").is_file() && cargo_seed::enabled(primary);
+    pub(crate) fn dependency_settings(
+        &mut self,
+        project: &crate::registry::Project,
+        storage: &Value,
+        prepare: bool,
+    ) -> Result<()> {
+        self.dependency_env = crate::package_manager::environment(project, prepare)?;
+        self.cargo_seeds = self.workspace.join("Cargo.toml").is_file()
+            && crate::package_manager::cargo_seed_enabled(project);
         if self.cargo_seeds
             && let Some(target) = cargo_seed::private_target(&self.workspace, storage)
         {
             self.cargo_target = target.clone();
             self.cargo_build = target;
         }
+        Ok(())
     }
 
     pub(crate) fn prepare_private_directory(&self) -> Result<()> {
@@ -96,20 +105,16 @@ impl Runtime {
         if !crate::storage::clones_between(&self.cache, &self.workspace.join(".git")) {
             command.env("PNPM_CONFIG_PACKAGE_IMPORT_METHOD", "copy");
         }
-        if self.cargo_seeds {
-            // Inherit the caller's Cargo home and compiler settings. A direct shell and a
-            // managed command must see the same registry sources and configured wrappers.
-            return Ok(());
+        if !self.cargo_seeds {
+            command.env("CARGO_HOME", self.cache.join("cargo"));
+            if std::env::var_os("RUSTC_WRAPPER").is_none() && on_path("sccache") {
+                command
+                    .env("RUSTC_WRAPPER", "sccache")
+                    .env("CARGO_INCREMENTAL", "0")
+                    .env("SCCACHE_DIR", self.cache.join("sccache"));
+            }
         }
-        command.env("CARGO_HOME", self.cache.join("cargo"));
-        // Respect an explicitly configured wrapper. sccache's cache is shared,
-        // while Cargo's mutable target artifacts remain workspace-private.
-        if std::env::var_os("RUSTC_WRAPPER").is_none() && on_path("sccache") {
-            command
-                .env("RUSTC_WRAPPER", "sccache")
-                .env("CARGO_INCREMENTAL", "0")
-                .env("SCCACHE_DIR", self.cache.join("sccache"));
-        }
+        command.envs(&self.dependency_env);
         Ok(())
     }
 
@@ -449,7 +454,7 @@ impl Runtime {
 
     pub(crate) fn environment(&self) -> Value {
         json!({"path": self.workspace, "port": self.port,
-            "cache_dir": self.cache, "runtime_dir": self.private,
+            "cache_dir": self.cache, "runtime_dir": self.private, "dependency_cache_env": self.dependency_env,
             "node_modules": self.workspace.join("node_modules"),
             "cargo_target_dir": self.cargo_target, "cargo_build_dir":self.cargo_build,
             "python_environment": self.private.join("venv")})
@@ -477,10 +482,8 @@ impl Runtime {
             .and_then(|s| s.as_ref().ok())
             .map(|s| s.attach(build));
         let fingerprint_time = || {
-            std::fs::metadata(build.join("debug/.fingerprint"))
-                .ok()?
-                .modified()
-                .ok()
+            seed.as_ref()
+                .and_then(|_| cargo_seed::last_unit_change(build))
         };
         let before = fingerprint_time();
         selection.configure(&mut command)?;
@@ -490,7 +493,7 @@ impl Runtime {
         match (seed, attachment) {
             (Some(Ok(seed)), Some(attachment)) => {
                 let publication = if result["success"] == true
-                    && before == fingerprint_time()
+                    && before == cargo_seed::last_unit_change(build)
                     && (before.is_none() || seed.populated())
                 {
                     json!({"skipped":"no new Cargo units"})

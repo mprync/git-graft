@@ -2,7 +2,7 @@
 //! Registrations contain configuration only. A process starts only on explicit execution.
 
 use crate::{
-    api::RegisterManager,
+    api::Dependency,
     cache, layer,
     registry::{self, Project},
 };
@@ -42,6 +42,10 @@ struct Managers {
     version: u8,
     project: String,
     managers: BTreeMap<String, Registration>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    configured: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cargo_seed: bool,
 }
 
 fn identifier(name: &str) -> Result<String> {
@@ -219,6 +223,8 @@ impl Managers {
                     version: 1,
                     project: project.id().into(),
                     managers: BTreeMap::new(),
+                    configured: BTreeSet::new(),
+                    cargo_seed: false,
                 },
                 None,
             ));
@@ -229,7 +235,11 @@ impl Managers {
         ensure!(
             state.version == 1
                 && state.project == project.id()
-                && state.managers.len() <= MAX_MANAGERS,
+                && state.managers.len() <= MAX_MANAGERS
+                && state
+                    .configured
+                    .iter()
+                    .all(|name| state.managers.contains_key(name)),
             "invalid project package manager registry"
         );
         for (name, entry) in &state.managers {
@@ -289,11 +299,7 @@ pub(crate) fn list(project: &Project) -> Result<Value> {
     Ok(json!({ "managers": managers }))
 }
 
-pub(crate) fn register(
-    project: &Project,
-    checkout: &Path,
-    args: &RegisterManager,
-) -> Result<Value> {
+fn registration(args: &Dependency) -> Result<(String, Registration)> {
     let name = identifier(&args.manager)?;
     let install = if let Some(directory) = &args.install_dir {
         let mut inputs = args.inputs.clone();
@@ -321,21 +327,166 @@ pub(crate) fn register(
         install,
     };
     validate(&name, &entry)?;
-    let (mut state, previous) = Managers::read(project)?;
-    state.managers.insert(name.clone(), entry.clone());
-    let bytes = state.encode()?;
-    cache::prepare_registered_cache(project, &name)?;
-    let mut result = description(project, &name, &entry);
+    Ok((name, entry))
+}
+
+fn prepare(
+    project: &Project,
+    checkout: &Path,
+    name: &str,
+    entry: &Registration,
+    allow_missing: bool,
+) -> Result<Value> {
+    cache::prepare_registered_cache(project, name)?;
+    let mut result = description(project, name, entry);
     if let Some(spec) = &entry.install {
-        result["install"] = layer::seed_registered(project, checkout, spec)?;
+        result["install"] = if allow_missing && !registry::exists(&checkout.join(&spec.directory))?
+        {
+            ensure!(
+                layer::install_path_ignored(checkout, &spec.directory)?,
+                "Git must ignore the install directory {}",
+                spec.directory
+            );
+            json!({"status":"pending", "reason":"install_missing"})
+        } else {
+            layer::seed_registered(project, checkout, spec)?
+        };
     }
-    Managers::publish(project, previous, &bytes)?;
     Ok(result)
+}
+
+pub(crate) fn register(project: &Project, checkout: &Path, args: &Dependency) -> Result<Value> {
+    let (name, entry) = registration(args)?;
+    let (mut state, previous) = Managers::read(project)?;
+    state.configured.remove(&name);
+    let result = prepare(project, checkout, &name, &entry, false)?;
+    state.managers.insert(name, entry);
+    Managers::publish(project, previous, &state.encode()?)?;
+    Ok(result)
+}
+
+pub(crate) fn cargo_seed_enabled(project: &Project) -> bool {
+    Managers::read(project)
+        .is_ok_and(|(state, _)| state.cargo_seed && !state.managers.contains_key("cargo"))
+}
+
+/// Expose the reviewed cache variables to wrapper scripts and their children.
+pub(crate) fn environment(project: &Project, prepare: bool) -> Result<BTreeMap<String, PathBuf>> {
+    let mut routes = BTreeMap::new();
+    let vars = crate::git::raw(
+        &project.repo,
+        &["config", "--null", "--get-all", "graft.sharedCacheEnv"],
+    )?;
+    ensure!(
+        vars.status.success() || vars.status.code() == Some(1),
+        "cannot read shared cache settings"
+    );
+    for var in std::str::from_utf8(&vars.stdout)?.split_terminator('\0') {
+        validate_environment(var)?;
+        routes.insert(
+            var.to_ascii_uppercase(),
+            (var.to_owned(), format!("env:{}", var.to_ascii_uppercase())),
+        );
+    }
+    if let Ok((state, _)) = Managers::read(project) {
+        for name in state.configured {
+            if let Some(var) = &state.managers[&name].cache_env {
+                routes.insert(var.to_ascii_uppercase(), (var.clone(), name));
+            }
+        }
+    }
+    let mut env = BTreeMap::new();
+    for (var, name) in routes.into_values() {
+        let path = if prepare {
+            cache::prepare_registered_cache(project, &name)?
+        } else {
+            cache::registered_cache_path(project, &name)
+        };
+        env.insert(var, dunce::simplified(&path).to_owned());
+    }
+    Ok(env)
+}
+
+/// Apply the whole reviewed plan at once. Ordinary adds only use the stored
+/// registrations, even if a branch later changes .graftconfig.
+pub(crate) fn setup(project: &Project, deps: &[Dependency]) -> Result<Value> {
+    let (mut state, previous) = Managers::read(project)?;
+    for name in std::mem::take(&mut state.configured) {
+        state.managers.remove(&name);
+    }
+    let mut results = Vec::new();
+    let mut variables = BTreeSet::new();
+    for dep in deps {
+        let (name, entry) = registration(dep)?;
+        if let Some(var) = &entry.cache_env {
+            ensure!(
+                variables.insert(var.to_ascii_uppercase()),
+                "duplicate dependency cache variable {var}"
+            );
+        }
+        ensure!(
+            state.configured.insert(name.clone()),
+            "duplicate dependency manager {name}"
+        );
+        ensure!(
+            !state.managers.contains_key(&name),
+            "{name} is already registered manually; remove that registration before managing it in .graftconfig"
+        );
+        state.managers.insert(name, entry);
+    }
+    // A package store can serve concurrent writers. Mutable installed trees
+    // have exactly one owner per destination in a graft.
+    let mut dirs: Vec<String> = Vec::new();
+    for spec in state
+        .managers
+        .values()
+        .filter_map(|entry| entry.install.as_ref())
+    {
+        let path = spec.directory.to_lowercase();
+        ensure!(
+            !dirs
+                .iter()
+                .any(|other| Path::new(&path).starts_with(other)
+                    || Path::new(other).starts_with(&path)),
+            "overlapping install directory {}",
+            spec.directory
+        );
+        dirs.push(path);
+    }
+    state.cargo_seed = project.repo.join("Cargo.toml").is_file()
+        && !state.managers.contains_key("cargo")
+        && !dirs.iter().any(|dir| Path::new(dir).starts_with("target"));
+    let bytes = state.encode()?;
+    for name in &state.configured {
+        results.push(prepare(
+            project,
+            &project.repo,
+            name,
+            &state.managers[name],
+            true,
+        )?);
+    }
+    let cargo = state.cargo_seed.then(|| {
+        crate::runtime::cargo_seed::setup(project)
+            .unwrap_or_else(|e| json!({"skipped":e.to_string()}))
+    });
+    Managers::publish(project, previous, &bytes)?;
+    let mut answer = json!({"managers":results});
+    if let Some(value) = cargo {
+        answer["cargo_seed"] = value;
+    }
+    if deps.is_empty() && !state.cargo_seed {
+        answer["hint"] = json!(
+            "Declare your tools under dependencies in .graftconfig, then run git graft deps setup"
+        );
+    }
+    Ok(answer)
 }
 
 pub(crate) fn unregister(project: &Project, manager: &str) -> Result<Value> {
     let name = identifier(manager)?;
     let (mut state, previous) = Managers::read(project)?;
+    state.configured.remove(&name);
     if state.managers.remove(&name).is_some() {
         Managers::publish(project, previous, &state.encode()?)?;
     }

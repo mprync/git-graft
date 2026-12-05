@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- `git graft deps cargo` lets new grafts reuse compiled Rust registry libraries from a completed build. Ten concurrent graft adds and tests took 1.5 s warm instead of 9.5 s cold in a five-library fixture.
+- `git graft deps setup` shares package caches and reusable dependency directories across grafts for any tool. Machine-wide cache defaults work across projects. Ten concurrent Rust grafts took 1.6–1.9 s warm versus 10–16 s cold in a five-library fixture.
 
 ## [0.4.0] - 2026-12-03
 

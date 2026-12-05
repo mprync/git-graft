@@ -46,7 +46,7 @@ pub enum Command {
     Exec(api::Exec),
     RegisterManager(api::RegisterManager),
     ListManagers,
-    CargoSeeds,
+    SetupDependencies,
     UnregisterManager(api::ManagerName),
     ListHooks,
     /// Record the hooks the repository carries as trusted.
@@ -316,7 +316,7 @@ fn spawn(
             && args.sparse.is_empty()
             && !args.no_deps
             && (origin.join("Cargo.toml").is_file() || p.repo.join("Cargo.toml").is_file())
-            && crate::runtime::cargo_seed::enabled(&p.repo))
+            && crate::package_manager::cargo_seed_enabled(p))
         .then(|| crate::cache::prepare_package_roots(p)),
         include: include.as_ref(),
         locked: args.lock.then(|| args.reason.unwrap_or_default()),
@@ -706,7 +706,7 @@ fn seed_from_active(p: &Project, seed: &crate::runtime::cargo_seed::Seed) {
         if candidate.status != Status::Active
             || !candidate.available
             || candidate.storage["cargo_seed"]["target_identity"].is_null()
-            || !candidate.path.join("target/debug/.fingerprint").is_dir()
+            || !crate::runtime::cargo_seed::build_index(&candidate.path.join("target")).is_dir()
         {
             continue;
         }
@@ -1264,9 +1264,9 @@ pub(crate) fn run_found(
                 );
                 let _workspace_lock = registry::workspace_lock(p, name)?;
                 registry::verify(p, &source)?;
-                return crate::package_manager::register(p, &source.path, a);
+                return crate::package_manager::register(p, &source.path, &a.dependency);
             }
-            (None, None) => return crate::package_manager::register(p, &p.repo, a),
+            (None, None) => return crate::package_manager::register(p, &p.repo, &a.dependency),
             _ => anyhow::bail!("--graft and --lease must be given together"),
         },
         Command::Status(a) => return report_status(p, &a.name),
@@ -1284,12 +1284,12 @@ pub(crate) fn run_found(
             cleanup::note(p, false);
             return Ok(added);
         }
-        Command::CargoSeeds => {
+        Command::SetupDependencies => {
             ensure!(
                 location.is_none(),
-                "enable Cargo seeds from the primary checkout"
+                "set up shared dependencies from the primary checkout"
             );
-            return crate::runtime::cargo_seed::setup(p);
+            return crate::package_manager::setup(p, &Config::read(&p.repo)?.dependencies);
         }
         Command::SeedLayer(a) => return engine::seed_layer(p, a),
         Command::Drop(a) => {
@@ -1397,7 +1397,7 @@ pub(crate) fn run_found(
             let r = registry::load(p, &a.name)?;
             registry::verify(p, &r)?;
             let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
-            runtime.cargo_settings(&p.repo, &r.storage);
+            runtime.dependency_settings(p, &r.storage, false)?;
             return Ok(runtime.environment());
         }
         Command::Exec(a) => (&a.name, &a.lease),
@@ -1432,7 +1432,7 @@ pub(crate) fn run_found(
             let profile = crate::package_manager::execution(p, a.manager.as_deref(), &a.argv[0])?;
             crate::cache::prepare_package_roots(p)?;
             let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
-            runtime.cargo_settings(&p.repo, &r.storage);
+            runtime.dependency_settings(p, &r.storage, true)?;
             runtime.prepare_private_directory()?;
             drop((lock, builds));
             let hold = exec_lock
@@ -1444,7 +1444,7 @@ pub(crate) fn run_found(
             let attached = engine::check_dependency(&r.path, &r.storage["dependencies"], &a)?;
             crate::cache::prepare_package_roots(p)?;
             let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
-            runtime.cargo_settings(&p.repo, &r.storage);
+            runtime.dependency_settings(p, &r.storage, true)?;
             runtime.prepare_private_directory()?;
             drop((lock, builds));
             runtime.install(&a.manager, &a.packages, a.offline, attached)

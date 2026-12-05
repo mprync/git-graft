@@ -1,6 +1,6 @@
 //! Seed Cargo's private host/debug build directory with closed sets of registry libraries.
 //! Cargo still validates every fingerprint. Unknown layouts and non-relocatable units stay cold.
-use crate::{cache, git, recovery, registry, storage};
+use crate::{cache, recovery, registry, storage};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -9,11 +9,6 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
-
-pub(crate) fn enabled(primary: &Path) -> bool {
-    git::raw(primary, &["config", "--bool", "--get", "graft.cargoSeeds"])
-        .is_ok_and(|out| out.status.success() && out.stdout == b"true\n")
-}
 
 fn bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let file = cache::open_no_follow(path)?;
@@ -75,17 +70,19 @@ fn registry_package(
 
 fn read_unit(
     profile: &Path,
-    dir: &str,
+    package: &str,
+    hash: &str,
+    folder: &Path,
+    out: &Path,
     registry_src: &Path,
     packages: &BTreeSet<String>,
 ) -> Result<Unit> {
-    let (package, hash) = dir.rsplit_once('-').context("fingerprint name")?;
     ensure!(
         hash.len() == 16 && hash.bytes().all(|c| c.is_ascii_hexdigit()),
         "unknown layout"
     );
-    let folder = Path::new(".fingerprint").join(dir);
-    let root = profile.join(&folder);
+    directory(&profile.join(out))?;
+    let root = profile.join(folder);
     directory(&root)?;
     let mut files = Vec::new();
     let mut marker = None;
@@ -110,12 +107,26 @@ fn read_unit(
                 .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
         "crate name"
     );
-    let allowed = [
+    let mut allowed = vec![
         marker.clone(),
         format!("{marker}.json"),
         format!("dep-{marker}"),
         "invoked.timestamp".into(),
     ];
+    // Cargo 1.100 records unused-extern metadata alongside the fingerprint.
+    // Other diagnostics can refer to the producer or its environment.
+    let output = format!("output-{marker}");
+    if files.contains(&folder.join(&output)) {
+        let bytes = bounded(&root.join(&output), 128 * 1024)?;
+        for line in std::str::from_utf8(&bytes)?.lines() {
+            let report: Value = serde_json::from_str(line)?;
+            ensure!(
+                report["$message_type"] == "unused_extern",
+                "non-relocatable diagnostic"
+            );
+        }
+        allowed.push(output);
+    }
     ensure!(
         files.len() == allowed.len() && allowed.iter().all(|s| files.contains(&folder.join(s))),
         "unknown fingerprint files"
@@ -133,8 +144,15 @@ fn read_unit(
         info["local"]
             .as_array()
             .is_some_and(|inputs| inputs.len() == 1
-                && inputs[0]["CheckDepInfo"]["dep_info"].as_str()
-                    == Some(&format!("debug/.fingerprint/{dir}/dep-{marker}"))),
+                && inputs[0]["CheckDepInfo"]["dep_info"]
+                    .as_str()
+                    .map(Path::new)
+                    == Some(
+                        Path::new("debug")
+                            .join(folder)
+                            .join(format!("dep-{marker}"))
+                            .as_path()
+                    )),
         "unknown freshness inputs"
     );
     let dependencies = info["deps"]
@@ -148,7 +166,7 @@ fn read_unit(
         })
         .collect::<Result<Vec<_>>>()?;
     let stem = format!("{krate}-{hash}");
-    let dep = Path::new("deps").join(format!("{stem}.d"));
+    let dep = out.join(format!("{stem}.d"));
     let raw = bounded(&profile.join(&dep), 4 * 1024 * 1024)?;
     let source = registry_package(std::str::from_utf8(&raw)?, registry_src, packages)
         .context("non-registry input")?;
@@ -159,13 +177,13 @@ fn read_unit(
         "package mismatch"
     );
     files.push(dep);
-    let rmeta = Path::new("deps").join(format!("lib{stem}.rmeta"));
+    let rmeta = out.join(format!("lib{stem}.rmeta"));
     ensure!(
         fs::symlink_metadata(profile.join(&rmeta))?.is_file(),
         "missing metadata"
     );
     files.push(rmeta);
-    let rlib = Path::new("deps").join(format!("lib{stem}.rlib"));
+    let rlib = out.join(format!("lib{stem}.rlib"));
     if profile.join(&rlib).try_exists()? {
         files.push(rlib);
     }
@@ -251,6 +269,102 @@ fn copy_file(source: &Path, target: &Path) -> Result<()> {
 // wait for one another. Limit a generation's logical size before copying anything.
 type Manifest = BTreeMap<PathBuf, (u64, String)>;
 
+pub(crate) fn build_index(build: &Path) -> PathBuf {
+    let flat = build.join("debug/.fingerprint");
+    if flat.is_dir() {
+        flat
+    } else {
+        build.join("debug/build")
+    }
+}
+
+/// A single checkout can contain units from both Cargo layouts after a
+/// toolchain change. A new unit updates its fingerprint's parent directory.
+pub(crate) fn last_unit_change(build: &Path) -> Option<std::time::SystemTime> {
+    let debug = build.join("debug");
+    let modified = |p: &Path| fs::symlink_metadata(p).ok()?.modified().ok();
+    let packages = debug.join("build");
+    let mut latest = modified(&debug.join(".fingerprint")).max(modified(&packages));
+    if directory(&packages).is_ok() {
+        for entry in fs::read_dir(packages).ok()?.flatten() {
+            latest = latest.max(modified(&entry.path()));
+        }
+    }
+    latest
+}
+
+fn candidates(
+    profile: &Path,
+    registry_src: &Path,
+    packages: &BTreeSet<String>,
+) -> Result<Vec<Unit>> {
+    let mut units = Vec::new();
+    let flat = Path::new(".fingerprint");
+    if directory(&profile.join(flat)).is_ok() {
+        for entry in fs::read_dir(profile.join(flat))? {
+            let name = entry?.file_name();
+            if let Some((package, hash)) = name.to_str().and_then(|s| s.rsplit_once('-'))
+                && let Ok(unit) = read_unit(
+                    profile,
+                    package,
+                    hash,
+                    &flat.join(&name),
+                    Path::new("deps"),
+                    registry_src,
+                    packages,
+                )
+            {
+                units.push(unit);
+            }
+        }
+    }
+    let base = Path::new("build");
+    if directory(&profile.join(base)).is_ok() {
+        for package in fs::read_dir(profile.join(base))? {
+            let package = package?;
+            let name = package.file_name();
+            let Some(package_name) = name.to_str() else {
+                continue;
+            };
+            if directory(&package.path()).is_err() {
+                continue;
+            }
+            for entry in fs::read_dir(package.path())? {
+                let entry = entry?;
+                let id = entry.file_name();
+                let Some(hash) = id.to_str() else { continue };
+                if directory(&entry.path()).is_err() {
+                    continue;
+                }
+                let unit = base.join(&name).join(&id);
+                if let Ok(lib) = read_unit(
+                    profile,
+                    package_name,
+                    hash,
+                    &unit.join("fingerprint"),
+                    &unit.join("out"),
+                    registry_src,
+                    packages,
+                ) {
+                    units.push(lib);
+                }
+            }
+        }
+    }
+    Ok(units)
+}
+
+fn artifact_parent(parent: &Path) -> bool {
+    let components: Vec<_> = parent.iter().filter_map(|s| s.to_str()).collect();
+    match components.as_slice() {
+        ["deps"] | [".fingerprint", _] => true,
+        ["build", _, hash, "out" | "fingerprint"] => {
+            hash.len() == 16 && hash.bytes().all(|c| c.is_ascii_hexdigit())
+        }
+        _ => false,
+    }
+}
+
 fn harvest(
     build: &Path,
     store: &Path,
@@ -262,9 +376,6 @@ fn harvest(
     directory(build)?;
     let profile = build.join("debug");
     directory(&profile)?;
-    let fingerprints = profile.join(".fingerprint");
-    directory(&fingerprints)?;
-    directory(&profile.join("deps"))?;
     // Cargo 1.93 split the build directory lock from the final artifact lock.
     let lock = match cache::open_no_follow(&profile.join(".cargo-build-lock")) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -273,15 +384,7 @@ fn harvest(
         result => result?,
     };
     lock.try_lock().context("Cargo build directory is busy")?;
-    let mut candidates = Vec::new();
-    for entry in fs::read_dir(&fingerprints)? {
-        let entry = entry?;
-        if let Some(name) = entry.file_name().to_str()
-            && let Ok(unit) = read_unit(&profile, name, registry_src, packages)
-        {
-            candidates.push(unit);
-        }
-    }
+    let mut candidates = candidates(&profile, registry_src, packages)?;
     candidates.sort_by_key(|unit| unit.fingerprint);
     let mut remaining = budget;
     let mut manifest = Manifest::new();
@@ -471,10 +574,7 @@ impl Seed {
     }
 
     pub(crate) fn try_donor(&self, cache: &Path, checkout: &Path, build: &Path) -> Result<usize> {
-        ensure!(
-            build.join("debug/.fingerprint").is_dir(),
-            "no completed build"
-        );
+        ensure!(build_index(build).is_dir(), "no completed build");
         let donor = Self::for_checkout(cache, checkout)?;
         ensure!(
             self.generation == donor.generation,
@@ -519,12 +619,7 @@ impl Seed {
                     "invalid artifact path"
                 );
                 let parent = rel.parent().context("artifact parent")?;
-                ensure!(
-                    matches!(parent.to_str(), Some("deps"))
-                        || (parent.parent() == Some(Path::new(".fingerprint"))
-                            && parent.file_name().is_some()),
-                    "unexpected artifact path"
-                );
+                ensure!(artifact_parent(parent), "unexpected artifact path");
                 for part in parent.ancestors().filter(|p| !p.as_os_str().is_empty()) {
                     directory(&profile.join(part))?;
                 }
@@ -534,7 +629,7 @@ impl Seed {
                 copy_file(&file, &target)?;
                 ensure!(digest(&target)? == *hash, "seed content changed");
                 if rel.extension().is_some_and(|ext| ext == "d") {
-                    relocate_dep_info(&target, &build.join("debug/deps"))?;
+                    relocate_dep_info(&target, &build.join("debug").join(parent))?;
                 }
             }
         }
@@ -579,10 +674,6 @@ pub(crate) fn setup(project: &registry::Project) -> Result<Value> {
         .as_str()
         .or_else(|| metadata["target_directory"].as_str())
         .context("Cargo did not report a build directory")?;
-    git::bytes(
-        &project.repo,
-        &["config", "--local", "graft.cargoSeeds", "true"],
-    )?;
     Ok(
         json!({"enabled":true,"build_directory":build,"publication":receipt(seed.publish(Path::new(build)))}),
     )

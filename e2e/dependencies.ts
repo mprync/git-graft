@@ -196,8 +196,8 @@ const cargoCase: Scenario = {
     delete ctx.env.CARGO_BUILD_BUILD_DIR;
     delete ctx.env.CARGO_TARGET_DIR;
     delete ctx.env.CARGO_BUILD_TARGET_DIR;
-    const setup = ctx.cli(['deps','cargo']);
-    assert.equal(setup.enabled,true);
+    const setup = ctx.cli(['deps','setup']);
+    assert.equal(record(setup.cargo_seed).enabled,true);
     const donor = ctx.spawn('cargo-producer');
     const args = ['test','--locked','--offline','--lib','--message-format=json'];
     const built = ctx.command('cargo',args,donor.path);
@@ -207,7 +207,10 @@ const cargoCase: Scenario = {
     assert.equal(layout.status,0,layout.stderr);
     const supported = native && typeof record(JSON.parse(layout.stdout)).build_directory === 'string';
     const clients = Array.from({length:10},(_,i)=>ctx.spawn(`cargo-client-${i}`));
-    if (supported) assert(Number(record(record(clients[0].result.storage).cargo_seed).count)>0);
+    if (supported) {
+      const receipt = record(record(clients[0].result.storage).cargo_seed);
+      assert(Number(receipt.count)>0,JSON.stringify(receipt));
+    }
     await Promise.all(clients.map(async (graft,i)=>{
       put(join(graft.path,'src','lib.rs'),`#[test] fn edit() { assert_eq!(graft_fixture::value() + ${i}, ${i===9?0:42+i}); }`);
       const managed = i % 2 === 1;

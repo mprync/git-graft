@@ -18,7 +18,7 @@ A result of `graft_add` or `graft_restore` can also carry a `remotes` array: the
 
 Use cache-only registration for package downloads. For installed-file reuse, a user can register a trusted relocatable directory with every tracked install input and a key for external toolchain settings. Use the registration result and the next compatible `graft_add` attachment receipt to verify reuse. [Registration arguments and examples](../../docs/operations.md#register-a-package-manager). `deps share` needs a single-package npm project whose lockfile pins registry packages only; workspaces, overrides and linked or bundled packages are refused with `dependencies_not_shareable`. [What can be shared](../../docs/operations.md#what-can-be-shared)
 
-For Rust projects with Cargo seeds enabled, run the usual checks with `graft_exec`. Its `cargo_seed` receipt reports reused files. Ordinary terminal builds can use the ignored `target/` attached by a full add. A cache miss runs Cargo normally. [Setup and scope](../../docs/operations.md#reuse-compiled-cargo-dependencies)
+Apply a project’s shared dependency settings once with `git graft deps setup` from its primary checkout. Run normal builds through `graft_exec` to pick up every configured cache variable, including inside wrappers. A full `graft_add` can also attach private copies of compatible dependency directories for terminal builds. Check `storage.registered_dependencies` or, for compiled Cargo libraries, `storage.cargo_seed`. [Setup and examples](../../docs/operations.md#share-dependencies-across-grafts)
 
 ## Take turns on something every graft shares
 
