@@ -2,11 +2,57 @@
 
 These measurements compare Graft and Git worktrees for checkout speed, disk use, and dependency workflows.
 
+## First builds from fresh checkouts
+
+![First-build wall time, per-task build time, CPU time, and peak process memory for five concurrent Grafts and clean Git checkouts under nine workloads](assets/dependency-sharing.png)
+
+Every timed task creates a checkout, edits the application, and builds and verifies its own result. Each of the three batches per method starts five tasks concurrently. The commands start with private application outputs in both methods. Before timing, Graft prepares the selected installed dependencies or warms the compiler cache once. The Git baseline uses fresh clones that share source objects. It starts with private installs and build caches, using local copies or feeds for the published dependency inputs so network variability stays outside the measurement.
+
+The **First-build batch** column measures the full workflow until all five tasks finish. **Build per task** includes dependency compilation, restore, bundling, and linking. It includes the SQLite and {fmt} library builds and omits checkout and separate installs of published packages. The raw samples include individual task times. Peak RSS is a sampled sum across the processes in the batch and can count shared pages more than once.
+
+| Workload | Work avoided by Graft | Batch time, Git → Graft |
+| --- | --- | ---: |
+| Go and x/text | Recompiling packages in a fresh Go build cache | 7.16 s → 0.72 s |
+| C and SQLite | Building the static SQLite library in each checkout | 7.82 s → 0.41 s |
+| C++ and {fmt} | Building the static formatting library in each checkout | 1.21 s → 0.52 s |
+| JavaScript, React and Vite | Installing npm packages before Vite builds the application | 1.30 s → 1.15 s |
+| C# and .NET | Populating a separate NuGet package store | 1.57 s → 1.57 s |
+| PHP and PHP-Parser | Installing Composer packages | 0.53 s → 0.63 s |
+| Java and Jackson | Copying published JARs into the checkout | 0.78 s → 0.99 s |
+| Python and NumPy | Installing the published NumPy wheel | 0.74 s → 1.04 s |
+
+SQLite and {fmt} spend less time reaching the first working application because each task links a library built once. JavaScript still bundles its dependencies into each app. The NumPy wheel and Jackson JARs already contain compiled code. In those fixtures, Graft spent longer verifying and attaching the prepared directory than Git spent installing or copying the published files. The Python and PHP fixtures run interpreted applications. [Raw first-build samples](measurements/macos-arm64/dependency-first-build.json)
+
+Git itself creates checkouts. The build tool decides where caches live. For example, Go can reuse a user-level compiler cache across plain Git checkouts, and .NET can reuse a user's NuGet package store. The clean Git baseline gives each task its own caches to model isolated agent environments.
+
+### Rust application builds
+
+The Rust fixture builds the full `git-graft` CLI in every checkout and verifies a marker unique to each task. It uses private target directories and the same downloaded crate sources in all methods. Plain Git invokes Cargo directly. Both Graft methods use `git graft exec` and the project’s warmed sccache store.
+
+| Configuration | Median time per Cargo build | Rust compiler cache hits per batch |
+| --- | ---: | ---: |
+| Clean Git checkout | 34.43 s | — |
+| Default Graft command | 40.27 s | 0 |
+| Graft with Cargo paths passed as flags | 32.93 s | 435 |
+
+All five default Graft builds were slower than the five clean Git builds in each of the three rounds. The configured build reused 435 of 520 cacheable compiler requests in every batch and reduced median total CPU time from 270.43 s to 234.55 s against clean Git. The application still has to build and link. [Raw Rust first-build samples](measurements/macos-arm64/rust-application-first-build.json)
+
+On sccache 0.18.0, the default managed build puts unique absolute `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` values in every graft’s compiler environment. That version hashes those values. The configured build passes the same directories through Cargo's `--target-dir` and `--config build.build-dir=...` options and removes the two variables from Cargo's environment. The wrapper can then reuse eligible crates while every graft keeps its own build outputs. Build scripts, procedural macros, and linking can still require work. [sccache 0.18.0 Rust cache keys](https://github.com/mozilla/sccache/blob/v0.18.0/src/compiler/rust.rs#L1486-L1525)
+
+To reproduce the chart on macOS/APFS, put Git, Rust, sccache, Node with npm, Python with pip, C and C++ compilers, .NET, a JDK, PHP with Composer, and Go on `PATH`.
+
+```sh
+cargo build --release --locked --bin git-graft
+npm run bench:sharing -- --baseline git-clean --agents 5 --rounds 3 --output target/e2e/dependency-first-build.json
+npm run bench:sharing -- --rust-app --agents 5 --rounds 3 --output target/e2e/rust-application-first-build.json
+uv run --no-project --with matplotlib==3.10.8 python scripts/charts/dependency-sharing.py \
+  target/e2e/dependency-first-build.json docs/assets/dependency-sharing.png \
+  --rust-app target/e2e/rust-application-first-build.json
+```
+
 ## Concurrent dependency sharing
 
-![Wall time, CPU time and peak process RSS for ten concurrent Graft and worktree workflows under different cache configurations](assets/dependency-sharing.png)
-
-Each batch starts ten tasks against one prepared checkout. Git registers worktree metadata one at a time with `--no-checkout` to avoid metadata races. A separate `git restore` materializes the worktree files in parallel. Graft adds, installs, independent edits, builds, and tests run concurrently. The chart shows medians from four batches per method on macOS/APFS. The order alternates across rounds. Downloads and initial dependency preparation happen before timing.
+Each batch starts ten tasks against one prepared checkout. Git registers worktree metadata one at a time with `--no-checkout` to avoid metadata races. A separate `git restore` materializes the worktree files in parallel. Graft adds, installs, independent edits, builds, and tests run concurrently. The timings are medians from four batches per method on macOS/APFS. The order alternates across rounds. Downloads and initial dependency preparation happen before timing.
 
 - **C and SQLite** went from 16.26 s to 1.12 s by reusing one compiled library across ten tasks. CPU time fell from 95.89 s to 4.84 s and peak process RSS from 2,588 MiB to 124 MiB. The worktree setup compiles the library separately in each checkout.
 - **JavaScript** went from 2.70 s to 2.54 s. The individual batch times overlap, and the median CPU time and peak process RSS each fell by 9%.
@@ -28,7 +74,7 @@ Run from the repository root on macOS/APFS with Git, Rust, sccache, Node 24.5 or
 
 ```sh
 cargo build --release --locked --bin git-graft && npm run bench:sharing
-uv run --no-project --with matplotlib==3.10.8 python scripts/charts/dependency-sharing.py target/e2e/sharing-bench.json docs/assets/dependency-sharing.png
+uv run --no-project --with matplotlib==3.10.8 python scripts/charts/dependency-sharing.py target/e2e/sharing-bench.json target/e2e/sharing-bench.png
 ```
 
 ### Attachment versus per-graft install

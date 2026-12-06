@@ -117,7 +117,7 @@ An empty package list requests a locked installation or fetch. `git graft deps a
 | Package manager | Reuse across grafts | Per-graft work |
 | --- | --- | --- |
 | npm | A compatible registered installation can attach automatically on a copy-on-write volume. The npm download cache is shared across managed commands. | Each graft has its own manifest, lockfile and writable installation. An addition can change transitive packages and metadata. |
-| Cargo | `git graft exec` and `deps add` use a project-level `CARGO_HOME` for crate downloads and Git sources. With `sccache` on `PATH` and no `RUSTC_WRAPPER` set, managed builds also share compiled crates through the project’s sccache directory. This needs no registration. | Each graft has its own manifests, lockfile, Cargo target and build directories. A crate sccache cannot cache compiles again in each graft. |
+| Cargo | `git graft exec` and `deps add` use a project-level `CARGO_HOME` for crate downloads and Git sources. With `sccache` on `PATH` and no `RUSTC_WRAPPER` set, managed builds use the project’s compiler cache. Check that a build in a fresh graft records cache hits. | Each graft has its own manifests, lockfile, Cargo target and build directories. Cargo compiles crates that miss the cache. |
 | NuGet | Graft sets `NUGET_PACKAGES` for managed commands by default, giving SDK-style projects one package store per Graft project. NuGet can reuse several cached versions side by side. | Restore generates each project's `obj/project.assets.json`. Builds normally write under `bin/` and `obj/`. Legacy `packages.config` projects can also copy packages into a project directory. |
 
 Adding a package in one graft changes that graft’s declarations and resolved versions. Other grafts use a cached version when their own project files request it. Programs run directly from a terminal use the terminal’s environment. [Cargo cache](https://doc.rust-lang.org/cargo/guide/cargo-home.html) · [NuGet package storage](https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders) · [NuGet restore](https://learn.microsoft.com/en-us/nuget/consume-packages/package-restore)
@@ -164,11 +164,13 @@ Run setup again to activate edits to a checked-in policy, including removing or 
 
 An agent can configure dependency sharing through these same steps for any language or build tool.
 
-1. **A cache the tool already has.** If the tool keeps downloads or compiled units in a store that several processes can use at once, point it at a project cache. Use a built-in variable when there is one, otherwise `graft.sharedCacheEnv`, or `cache_env` or `cache_args` under `dependencies`. Rust projects get crate downloads through `CARGO_HOME` and compiled crates through sccache. C and C++ projects can add `CCACHE_DIR`.
+1. **A cache the tool already has.** If the tool keeps downloads or compiled units in a store that several processes can use at once, point it at a project cache. Use a built-in variable when there is one, otherwise `graft.sharedCacheEnv`, or `cache_env` or `cache_args` under `dependencies`. Verify reuse on the first build in a different graft using the tool’s cache statistics. Rust projects can use sccache, and C and C++ projects can add `CCACHE_DIR`.
 2. **A dependency-only directory you prepare.** If the tool installs or builds its dependencies into a relocatable directory, prepare it once in the primary checkout and declare it as an `install_dir` with its inputs and key. Activate tracked settings with `deps setup`. On a copy-on-write filesystem, matching grafts get their own copy.
 3. **An ordinary build.** Everything else builds normally in each graft, with private outputs, as does an `install_dir` whose receipt is not `attached`. The caches above still save the downloads.
 
 Keep application build outputs such as `target/`, `bin/`, `obj/` and `dist/` private. These directories mix your own code with dependencies and can hold absolute paths.
+
+sccache 0.18.0 hashes the absolute Cargo target and build directory variables, so managed builds with unique directory values can get zero hits. A Cargo launcher can take the paths from `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`, unset those variables, and pass the same paths as `--target-dir` and `--config build.build-dir="…"`. Graft’s private outputs and project compiler cache still apply. [Rust application builds](benchmarks.md#rust-application-builds)
 
 ## Register a package manager
 
