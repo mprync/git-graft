@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { call, initialize, withClient } from './mcp.ts';
 import type { Context, Scenario } from './harness.ts';
 
 type Workspace = ReturnType<Context['spawn']>;
@@ -141,7 +142,7 @@ const jsManagers: Scenario[] = ['npm','pnpm','bun'].map(manager => ({
 
 const cargoCase: Scenario = {
   name: 'cargo local registry add and locked offline fetch isolate build outputs',
-  run(ctx) {
+  async run(ctx) {
     required(ctx,'cargo');
     const registry = join(ctx.root,'cargo registry');
     const crate = archive({'graft-fixture-1.0.0/Cargo.toml':'[package]\nname="graft-fixture"\nversion="1.0.0"\nedition="2021"\n',
@@ -165,6 +166,9 @@ const cargoCase: Scenario = {
     // Some sandboxes cannot start sccache's daemon; validate Cargo separately.
     ctx.env.RUSTC_WRAPPER = '';
     add(ctx,first,'cargo',['graft-fixture@1.0.0']);
+    const cargoHome = execute(ctx,first,[process.execPath,'-p','process.env.CARGO_HOME']);
+    assert.equal(String(cargoHome.stdout).trim(),join(String(inherited.cache_dir),'cargo'));
+    execute(ctx,first,['cargo','check','--locked','--offline']);
     const revision = commit(ctx,first.path);
     const second = ctx.spawn('second',['--base',revision],first.path);
     const third = ctx.spawn('third',['--base',revision],first.path);
@@ -183,6 +187,34 @@ const cargoCase: Scenario = {
     ctx.measure('sccache_available',sccache.status === 0);
     assert.equal(inherited.cache_dir,a.cache_dir);
     ctx.measure('cargo_shared_cache_bytes',bytes(String(a.cache_dir)));
+    // A full graft of a locked checkout keeps the project's Cargo home and
+    // private build outputs, even when the caller has its own Cargo home.
+    for (const input of ['Cargo.toml','Cargo.lock']) {
+      put(join(ctx.repo,input),readFileSync(join(first.path,input)));
+    }
+    commit(ctx,ctx.repo);
+    const callerHome = ctx.env.CARGO_HOME;
+    ctx.env.CARGO_HOME = join(ctx.root,'home','.cargo');
+    const locked = ctx.spawn('cargo-locked');
+    const lockedEnv = runtime(ctx,locked);
+    const projectHome = join(String(a.cache_dir),'cargo');
+    assert.equal(record(lockedEnv.dependency_cache_env).CARGO_HOME,projectHome);
+    assert.notEqual(lockedEnv.cargo_target_dir,a.cargo_target_dir);
+    const cargoEnv = 'process.stdout.write(JSON.stringify([process.env.CARGO_HOME,process.env.CARGO_TARGET_DIR]))';
+    assert.deepEqual(JSON.parse(String(execute(ctx,locked,[process.execPath,'-e',cargoEnv]).stdout)),
+      [projectHome,lockedEnv.cargo_target_dir]);
+    const built = execute(ctx,locked,['cargo','check','--locked','--offline']);
+    assert.equal(built.success,true);
+    assert.equal(existsSync(join(locked.path,'target')),false);
+    await withClient(ctx,true,async client=>{
+      await initialize(client);
+      const graft=await call(client,'graft_add',{name:'cargo-mcp',request_id:randomUUID()});
+      const child=await call(client,'graft_exec',{name:graft.name,lease:graft.lease,argv:[process.execPath,'-e',cargoEnv]});
+      const [home,target]=JSON.parse(String(child.stdout));
+      assert.equal(home,projectHome);
+      assert.notEqual(target,lockedEnv.cargo_target_dir);
+    });
+    if (callerHome === undefined) delete ctx.env.CARGO_HOME; else ctx.env.CARGO_HOME=callerHome;
     if (originalWrapper === undefined) delete ctx.env.RUSTC_WRAPPER; else ctx.env.RUSTC_WRAPPER=originalWrapper;
   },
 };

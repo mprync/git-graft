@@ -5,6 +5,7 @@ mod managers;
 use crate::package_manager::ManagerSelection;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -17,6 +18,10 @@ pub(crate) struct Runtime {
     cache: PathBuf,
     private: PathBuf,
     port: u16,
+    configured_cache_env: BTreeMap<String, PathBuf>,
+    /// The project's registrations could not be read, so the variables they
+    /// configure are missing from this environment.
+    registry_unreadable: bool,
 }
 
 impl Runtime {
@@ -28,7 +33,57 @@ impl Runtime {
             private: state.join("workspaces").join("runtime").join(id),
             cache: state.join("cache"),
             port,
+            configured_cache_env: BTreeMap::new(),
+            registry_unreadable: false,
         })
+    }
+
+    /// Prepare the project's cache directories and add the cache variables
+    /// the project's dependency settings and machine defaults declare.
+    pub(crate) fn dependency_settings(&mut self, project: &crate::registry::Project) -> Result<()> {
+        crate::cache::prepare_package_roots(project)?;
+        let (variables, readable) = crate::package_manager::environment(project)?;
+        self.configured_cache_env = variables;
+        self.registry_unreadable = !readable;
+        Ok(())
+    }
+
+    /// Say in a result that the project's registrations were left out.
+    fn note_registry(&self, mut result: Value, selection_invalid: bool) -> Value {
+        if self.registry_unreadable || selection_invalid {
+            result["registered_manager"] =
+                json!({"status": "unavailable", "reason": "invalid_registration"});
+        }
+        result
+    }
+
+    /// Respect an explicitly configured wrapper. sccache's cache is shared,
+    /// while Cargo's mutable target artifacts remain workspace-private.
+    fn use_sccache() -> bool {
+        std::env::var_os("RUSTC_WRAPPER").is_none() && on_path("sccache")
+    }
+
+    fn cache_environment(&self, use_sccache: bool) -> BTreeMap<String, PathBuf> {
+        let built_in = [
+            ("CARGO_HOME", "cargo"),
+            ("npm_config_cache", "npm"),
+            ("npm_config_store_dir", "pnpm"),
+            ("PNPM_CONFIG_STORE_DIR", "pnpm"),
+            ("BUN_INSTALL_CACHE_DIR", "bun"),
+            ("UV_CACHE_DIR", "uv"),
+        ];
+        built_in
+            .into_iter()
+            .chain(use_sccache.then_some(("SCCACHE_DIR", "sccache")))
+            .filter(|(var, _)| {
+                !self
+                    .configured_cache_env
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case(var))
+            })
+            .map(|(var, store)| (var.to_owned(), self.cache.join(store)))
+            .chain(self.configured_cache_env.clone())
+            .collect()
     }
 
     pub(crate) fn prepare_private_directory(&self) -> Result<()> {
@@ -60,14 +115,8 @@ impl Runtime {
                 std::env::join_paths(paths).context("construct executable PATH")?,
             )
             .env("PORT", self.port.to_string())
-            .env("CARGO_HOME", self.cache.join("cargo"))
             .env("CARGO_TARGET_DIR", self.private.join("cargo-target"))
             .env("CARGO_BUILD_BUILD_DIR", self.private.join("cargo-build"))
-            .env("npm_config_cache", self.cache.join("npm"))
-            .env("npm_config_store_dir", self.cache.join("pnpm"))
-            .env("PNPM_CONFIG_STORE_DIR", self.cache.join("pnpm"))
-            .env("BUN_INSTALL_CACHE_DIR", self.cache.join("bun"))
-            .env("UV_CACHE_DIR", self.cache.join("uv"))
             // uv can fall back from clone to hardlinks on non-CoW volumes.
             .env("UV_LINK_MODE", "copy")
             .env("UV_PROJECT_ENVIRONMENT", venv);
@@ -78,14 +127,13 @@ impl Runtime {
         if !crate::storage::clones_between(&self.cache, &self.workspace.join(".git")) {
             command.env("PNPM_CONFIG_PACKAGE_IMPORT_METHOD", "copy");
         }
-        // Respect an explicitly configured wrapper. sccache's cache is shared,
-        // while Cargo's mutable target artifacts remain workspace-private.
-        if std::env::var_os("RUSTC_WRAPPER").is_none() && on_path("sccache") {
+        let use_sccache = Self::use_sccache();
+        if use_sccache {
             command
                 .env("RUSTC_WRAPPER", "sccache")
-                .env("CARGO_INCREMENTAL", "0")
-                .env("SCCACHE_DIR", self.cache.join("sccache"));
+                .env("CARGO_INCREMENTAL", "0");
         }
+        command.envs(self.cache_environment(use_sccache));
         Ok(())
     }
 
@@ -102,7 +150,7 @@ impl Runtime {
 
     fn run_manager(&self, mut command: Command, program: &str) -> Result<Value> {
         self.configure_manager(&mut command)?;
-        Self::capture_command(command, program)
+        Ok(self.note_registry(Self::capture_command(command, program)?, false))
     }
 
     /// Run `command` to its end with no input, and report its exit status
@@ -424,11 +472,13 @@ impl Runtime {
     }
 
     pub(crate) fn environment(&self) -> Value {
-        json!({"path": self.workspace, "port": self.port,
+        let environment = json!({"path": self.workspace, "port": self.port,
             "cache_dir": self.cache, "runtime_dir": self.private,
+            "dependency_cache_env": self.cache_environment(Self::use_sccache()),
             "node_modules": self.workspace.join("node_modules"),
             "cargo_target_dir": self.private.join("cargo-target"),
-            "python_environment": self.private.join("venv")})
+            "python_environment": self.private.join("venv")});
+        self.note_registry(environment, false)
     }
 
     /// Run a program in the graft. The child inherits `hold`, the graft's
@@ -447,12 +497,11 @@ impl Runtime {
         selection.configure(&mut command)?;
         command.args(args);
         inherit(&mut command, hold)?;
-        let mut result = Self::capture_command(command, program)?;
-        if matches!(selection, ManagerSelection::InvalidRegistry) {
-            result["registered_manager"] =
-                json!({"status": "unavailable", "reason": "invalid_registration"});
-        }
-        Ok(result)
+        let result = Self::capture_command(command, program)?;
+        Ok(self.note_registry(
+            result,
+            matches!(selection, ManagerSelection::InvalidRegistry),
+        ))
     }
 
     #[cfg(test)]

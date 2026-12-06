@@ -38,7 +38,7 @@ Examples:
   git graft exec fix-parser --lease <lease> -- npm test
   git graft exec fix-parser --lease <lease> -- cargo build --release")]
     Exec(api::Exec),
-    /// Install and reuse dependencies.
+    /// Install and reuse dependencies. Use `deps setup` to configure sharing across grafts.
     Deps(Deps),
     /// Show the hooks and remotes .graftconfig and .graftconfig.local define, and trust them.
     #[command(after_help = "\
@@ -219,6 +219,8 @@ pub struct Deps {
 enum DepsCommand {
     /// Install packages in a graft, or run a locked install from its lockfile.
     Add(api::AddDep),
+    /// Apply the project's shared dependency caches and private install directories.
+    Setup,
     /// Save, restore or remove a graft's installed dependencies.
     Layer(LayerArgs),
     /// Share the primary checkout's installed dependencies with future grafts.
@@ -290,6 +292,7 @@ impl From<Cmd> for workspace::Command {
             Cmd::Exec(args) => Op::Exec(args),
             Cmd::Deps(Deps { command }) => match command {
                 DepsCommand::Add(args) => Op::AddDep(args),
+                DepsCommand::Setup => Op::SetupDependencies,
                 DepsCommand::Share(args) => Op::SeedLayer(args),
                 DepsCommand::Layer(LayerArgs { action }) => match action {
                     LayerAction::Save(target) => Op::Layer("save", target),

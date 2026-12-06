@@ -1,0 +1,2247 @@
+{
+  "agents": 5,
+  "rounds": 3,
+  "rss_sampling_seconds": 0.05,
+  "baseline": "git-clean",
+  "checkout_scheduling": "parallel grafts and Git clones with shared source objects and private build caches",
+  "platform": "macOS 26.5 / APFS",
+  "machine": "Apple M4 Max",
+  "logical_cpus": 16,
+  "ram_gib": 48.0,
+  "git": "git version 2.56.0",
+  "binary_sha256": "5f21376dcbb02c86bce0d629d904590e2b92440d6b3c229fc7e76c7a85f204a4",
+  "workloads": {
+    "javascript": {
+      "tools": {
+        "react": "19.1.0",
+        "react-dom": "19.1.0",
+        "vite": "7.1.3",
+        "node": "v24.5.0",
+        "npm": "11.5.1",
+        "lock_sha256": "1afbf05cad973f006b98feeef1a34ee1a0d64b84ee360a72d1fb45ddbe30450a"
+      },
+      "preparation_seconds": 10.0689,
+      "samples": {
+        "git-clean": [
+          {
+            "wall_seconds": 1.443,
+            "cpu_seconds": 9.1126,
+            "peak_rss_mib": 1294.38,
+            "median_task_checkout_seconds": 0.0421,
+            "median_task_install_seconds": 0.7105,
+            "median_task_workflow_seconds": 1.4121,
+            "tasks": [
+              {
+                "checkout_seconds": 0.046,
+                "install_seconds": 0.7105,
+                "build_seconds": 0.6382,
+                "workflow_seconds": 1.4251
+              },
+              {
+                "checkout_seconds": 0.0457,
+                "install_seconds": 0.698,
+                "build_seconds": 0.6354,
+                "workflow_seconds": 1.4121
+              },
+              {
+                "checkout_seconds": 0.0421,
+                "install_seconds": 0.7121,
+                "build_seconds": 0.5925,
+                "workflow_seconds": 1.3874
+              },
+              {
+                "checkout_seconds": 0.0414,
+                "install_seconds": 0.6998,
+                "build_seconds": 0.6181,
+                "workflow_seconds": 1.3931
+              },
+              {
+                "checkout_seconds": 0.0388,
+                "install_seconds": 0.7118,
+                "build_seconds": 0.6576,
+                "workflow_seconds": 1.4363
+              }
+            ],
+            "median_task_build_seconds": 0.6354
+          },
+          {
+            "wall_seconds": 1.2973,
+            "cpu_seconds": 8.6532,
+            "peak_rss_mib": 1302.89,
+            "median_task_checkout_seconds": 0.0336,
+            "median_task_install_seconds": 0.6096,
+            "median_task_workflow_seconds": 1.2768,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0351,
+                "install_seconds": 0.6044,
+                "build_seconds": 0.6274,
+                "workflow_seconds": 1.2958
+              },
+              {
+                "checkout_seconds": 0.0336,
+                "install_seconds": 0.6108,
+                "build_seconds": 0.5746,
+                "workflow_seconds": 1.2589
+              },
+              {
+                "checkout_seconds": 0.0337,
+                "install_seconds": 0.6172,
+                "build_seconds": 0.6133,
+                "workflow_seconds": 1.2923
+              },
+              {
+                "checkout_seconds": 0.0335,
+                "install_seconds": 0.6039,
+                "build_seconds": 0.6088,
+                "workflow_seconds": 1.2768
+              },
+              {
+                "checkout_seconds": 0.0333,
+                "install_seconds": 0.6096,
+                "build_seconds": 0.6008,
+                "workflow_seconds": 1.2766
+              }
+            ],
+            "median_task_build_seconds": 0.6088
+          },
+          {
+            "wall_seconds": 1.239,
+            "cpu_seconds": 8.6234,
+            "peak_rss_mib": 1250.91,
+            "median_task_checkout_seconds": 0.0376,
+            "median_task_install_seconds": 0.5972,
+            "median_task_workflow_seconds": 1.2242,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0385,
+                "install_seconds": 0.6075,
+                "build_seconds": 0.5639,
+                "workflow_seconds": 1.2385
+              },
+              {
+                "checkout_seconds": 0.0385,
+                "install_seconds": 0.6074,
+                "build_seconds": 0.5563,
+                "workflow_seconds": 1.2302
+              },
+              {
+                "checkout_seconds": 0.0376,
+                "install_seconds": 0.5837,
+                "build_seconds": 0.5713,
+                "workflow_seconds": 1.2242
+              },
+              {
+                "checkout_seconds": 0.0339,
+                "install_seconds": 0.5943,
+                "build_seconds": 0.5631,
+                "workflow_seconds": 1.2211
+              },
+              {
+                "checkout_seconds": 0.0347,
+                "install_seconds": 0.5972,
+                "build_seconds": 0.5625,
+                "workflow_seconds": 1.2232
+              }
+            ],
+            "median_task_build_seconds": 0.5631
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 1.2516,
+            "cpu_seconds": 6.9866,
+            "peak_rss_mib": 1245.08,
+            "median_task_checkout_seconds": 0.5845,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.2336,
+            "tasks": [
+              {
+                "checkout_seconds": 0.5473,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5344,
+                "workflow_seconds": 1.1201
+              },
+              {
+                "checkout_seconds": 0.599,
+                "install_seconds": 0.0,
+                "build_seconds": 0.6137,
+                "workflow_seconds": 1.2496
+              },
+              {
+                "checkout_seconds": 0.5699,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5577,
+                "workflow_seconds": 1.1652
+              },
+              {
+                "checkout_seconds": 0.5845,
+                "install_seconds": 0.0,
+                "build_seconds": 0.6317,
+                "workflow_seconds": 1.2472
+              },
+              {
+                "checkout_seconds": 0.6101,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5878,
+                "workflow_seconds": 1.2336
+              }
+            ],
+            "median_task_build_seconds": 0.5878
+          },
+          {
+            "wall_seconds": 1.1498,
+            "cpu_seconds": 6.8503,
+            "peak_rss_mib": 1260.12,
+            "median_task_checkout_seconds": 0.4992,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.0866,
+            "tasks": [
+              {
+                "checkout_seconds": 0.4736,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5682,
+                "workflow_seconds": 1.0813
+              },
+              {
+                "checkout_seconds": 0.5128,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5878,
+                "workflow_seconds": 1.1303
+              },
+              {
+                "checkout_seconds": 0.4992,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5525,
+                "workflow_seconds": 1.0866
+              },
+              {
+                "checkout_seconds": 0.4857,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5623,
+                "workflow_seconds": 1.084
+              },
+              {
+                "checkout_seconds": 0.5205,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5953,
+                "workflow_seconds": 1.1458
+              }
+            ],
+            "median_task_build_seconds": 0.5682
+          },
+          {
+            "wall_seconds": 1.0659,
+            "cpu_seconds": 6.6767,
+            "peak_rss_mib": 1277.3,
+            "median_task_checkout_seconds": 0.4961,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.026,
+            "tasks": [
+              {
+                "checkout_seconds": 0.4698,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4952,
+                "workflow_seconds": 1.0016
+              },
+              {
+                "checkout_seconds": 0.4851,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4796,
+                "workflow_seconds": 1.0071
+              },
+              {
+                "checkout_seconds": 0.5093,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5061,
+                "workflow_seconds": 1.045
+              },
+              {
+                "checkout_seconds": 0.4961,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4947,
+                "workflow_seconds": 1.026
+              },
+              {
+                "checkout_seconds": 0.5184,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5112,
+                "workflow_seconds": 1.0586
+              }
+            ],
+            "median_task_build_seconds": 0.4952
+          }
+        ]
+      },
+      "median": {
+        "git-clean": {
+          "wall_seconds": 1.2973,
+          "cpu_seconds": 8.6532,
+          "peak_rss_mib": 1294.38,
+          "median_task_checkout_seconds": 0.0376,
+          "median_task_install_seconds": 0.6096,
+          "median_task_workflow_seconds": 1.2768,
+          "median_task_build_seconds": 0.6088
+        },
+        "graft": {
+          "wall_seconds": 1.1498,
+          "cpu_seconds": 6.8503,
+          "peak_rss_mib": 1260.12,
+          "median_task_checkout_seconds": 0.4992,
+          "median_task_install_seconds": 0.0,
+          "median_task_workflow_seconds": 1.0866,
+          "median_task_build_seconds": 0.5682
+        }
+      }
+    },
+    "python": {
+      "tools": {
+        "numpy": "2.4.5",
+        "python": "Python 3.14.2",
+        "wheel_sha256": "144fcc5a3a17679b2b82543b4a2d8dd29937230a7af13232b5f753872feb6361"
+      },
+      "preparation_seconds": 5.0685,
+      "samples": {
+        "git-clean": [
+          {
+            "wall_seconds": 0.7125,
+            "cpu_seconds": 3.2533,
+            "peak_rss_mib": 306.83,
+            "median_task_checkout_seconds": 0.0312,
+            "median_task_install_seconds": 0.5117,
+            "median_task_workflow_seconds": 0.7108,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0337,
+                "install_seconds": 0.5105,
+                "build_seconds": null,
+                "workflow_seconds": 0.7116
+              },
+              {
+                "checkout_seconds": 0.0273,
+                "install_seconds": 0.5178,
+                "build_seconds": null,
+                "workflow_seconds": 0.7108
+              },
+              {
+                "checkout_seconds": 0.0304,
+                "install_seconds": 0.5117,
+                "build_seconds": null,
+                "workflow_seconds": 0.712
+              },
+              {
+                "checkout_seconds": 0.0329,
+                "install_seconds": 0.502,
+                "build_seconds": null,
+                "workflow_seconds": 0.71
+              },
+              {
+                "checkout_seconds": 0.0312,
+                "install_seconds": 0.5147,
+                "build_seconds": null,
+                "workflow_seconds": 0.7059
+              }
+            ]
+          },
+          {
+            "wall_seconds": 0.7446,
+            "cpu_seconds": 3.3626,
+            "peak_rss_mib": 306.53,
+            "median_task_checkout_seconds": 0.0352,
+            "median_task_install_seconds": 0.5465,
+            "median_task_workflow_seconds": 0.7367,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0356,
+                "install_seconds": 0.5455,
+                "build_seconds": null,
+                "workflow_seconds": 0.7361
+              },
+              {
+                "checkout_seconds": 0.0352,
+                "install_seconds": 0.5513,
+                "build_seconds": null,
+                "workflow_seconds": 0.7406
+              },
+              {
+                "checkout_seconds": 0.0352,
+                "install_seconds": 0.5462,
+                "build_seconds": null,
+                "workflow_seconds": 0.7417
+              },
+              {
+                "checkout_seconds": 0.0324,
+                "install_seconds": 0.5502,
+                "build_seconds": null,
+                "workflow_seconds": 0.7315
+              },
+              {
+                "checkout_seconds": 0.0316,
+                "install_seconds": 0.5465,
+                "build_seconds": null,
+                "workflow_seconds": 0.7367
+              }
+            ]
+          },
+          {
+            "wall_seconds": 0.7459,
+            "cpu_seconds": 3.272,
+            "peak_rss_mib": 307.81,
+            "median_task_checkout_seconds": 0.0339,
+            "median_task_install_seconds": 0.5482,
+            "median_task_workflow_seconds": 0.7383,
+            "tasks": [
+              {
+                "checkout_seconds": 0.036,
+                "install_seconds": 0.5495,
+                "build_seconds": null,
+                "workflow_seconds": 0.7383
+              },
+              {
+                "checkout_seconds": 0.0367,
+                "install_seconds": 0.5466,
+                "build_seconds": null,
+                "workflow_seconds": 0.7439
+              },
+              {
+                "checkout_seconds": 0.0339,
+                "install_seconds": 0.5482,
+                "build_seconds": null,
+                "workflow_seconds": 0.7344
+              },
+              {
+                "checkout_seconds": 0.0329,
+                "install_seconds": 0.5473,
+                "build_seconds": null,
+                "workflow_seconds": 0.7387
+              },
+              {
+                "checkout_seconds": 0.0322,
+                "install_seconds": 0.5499,
+                "build_seconds": null,
+                "workflow_seconds": 0.7309
+              }
+            ]
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 1.0441,
+            "cpu_seconds": 4.3494,
+            "peak_rss_mib": 132.31,
+            "median_task_checkout_seconds": 0.846,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.0127,
+            "tasks": [
+              {
+                "checkout_seconds": 0.8389,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.9928
+              },
+              {
+                "checkout_seconds": 0.8081,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.9772
+              },
+              {
+                "checkout_seconds": 0.8618,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 1.0254
+              },
+              {
+                "checkout_seconds": 0.846,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 1.0127
+              },
+              {
+                "checkout_seconds": 0.869,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 1.0386
+              }
+            ]
+          },
+          {
+            "wall_seconds": 1.2357,
+            "cpu_seconds": 4.9935,
+            "peak_rss_mib": 159.34,
+            "median_task_checkout_seconds": 1.042,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.1922,
+            "tasks": [
+              {
+                "checkout_seconds": 1.0199,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 1.1716
+              },
+              {
+                "checkout_seconds": 1.0338,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 1.1829
+              },
+              {
+                "checkout_seconds": 1.042,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 1.1922
+              },
+              {
+                "checkout_seconds": 1.0514,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 1.2003
+              },
+              {
+                "checkout_seconds": 1.0622,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 1.2183
+              }
+            ]
+          },
+          {
+            "wall_seconds": 1.0308,
+            "cpu_seconds": 4.3007,
+            "peak_rss_mib": 153.75,
+            "median_task_checkout_seconds": 0.8458,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.9985,
+            "tasks": [
+              {
+                "checkout_seconds": 0.8215,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.9732
+              },
+              {
+                "checkout_seconds": 0.8458,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.9985
+              },
+              {
+                "checkout_seconds": 0.834,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.9821
+              },
+              {
+                "checkout_seconds": 0.8555,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 1.0053
+              },
+              {
+                "checkout_seconds": 0.8664,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 1.0188
+              }
+            ]
+          }
+        ]
+      },
+      "median": {
+        "git-clean": {
+          "wall_seconds": 0.7446,
+          "cpu_seconds": 3.272,
+          "peak_rss_mib": 306.83,
+          "median_task_checkout_seconds": 0.0339,
+          "median_task_install_seconds": 0.5465,
+          "median_task_workflow_seconds": 0.7367
+        },
+        "graft": {
+          "wall_seconds": 1.0441,
+          "cpu_seconds": 4.3494,
+          "peak_rss_mib": 153.75,
+          "median_task_checkout_seconds": 0.846,
+          "median_task_install_seconds": 0.0,
+          "median_task_workflow_seconds": 1.0127
+        }
+      }
+    },
+    "c": {
+      "tools": {
+        "sqlite": "3.51.3",
+        "compiler": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+        "flags": [
+          "-O2",
+          "-DSQLITE_THREADSAFE=0"
+        ]
+      },
+      "preparation_seconds": 12.9068,
+      "samples": {
+        "git-clean": [
+          {
+            "wall_seconds": 8.5333,
+            "cpu_seconds": 40.3006,
+            "peak_rss_mib": 1952.56,
+            "median_task_checkout_seconds": 0.0826,
+            "median_task_install_seconds": 8.3435,
+            "median_task_workflow_seconds": 8.486,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0808,
+                "install_seconds": 8.3537,
+                "build_seconds": 0.0513,
+                "workflow_seconds": 8.4898
+              },
+              {
+                "checkout_seconds": 0.0846,
+                "install_seconds": 8.3435,
+                "build_seconds": 0.0541,
+                "workflow_seconds": 8.486
+              },
+              {
+                "checkout_seconds": 0.0855,
+                "install_seconds": 8.2526,
+                "build_seconds": 0.0764,
+                "workflow_seconds": 8.4183
+              },
+              {
+                "checkout_seconds": 0.0826,
+                "install_seconds": 8.3045,
+                "build_seconds": 0.0565,
+                "workflow_seconds": 8.449
+              },
+              {
+                "checkout_seconds": 0.0819,
+                "install_seconds": 8.3781,
+                "build_seconds": 0.0533,
+                "workflow_seconds": 8.517
+              }
+            ],
+            "median_task_build_seconds": 0.0541
+          },
+          {
+            "wall_seconds": 7.6945,
+            "cpu_seconds": 37.6643,
+            "peak_rss_mib": 2051.86,
+            "median_task_checkout_seconds": 0.0537,
+            "median_task_install_seconds": 7.5393,
+            "median_task_workflow_seconds": 7.6492,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0559,
+                "install_seconds": 7.5806,
+                "build_seconds": 0.0543,
+                "workflow_seconds": 7.6941
+              },
+              {
+                "checkout_seconds": 0.0522,
+                "install_seconds": 7.583,
+                "build_seconds": 0.0519,
+                "workflow_seconds": 7.6912
+              },
+              {
+                "checkout_seconds": 0.0541,
+                "install_seconds": 7.5283,
+                "build_seconds": 0.0526,
+                "workflow_seconds": 7.6407
+              },
+              {
+                "checkout_seconds": 0.0537,
+                "install_seconds": 7.5393,
+                "build_seconds": 0.0525,
+                "workflow_seconds": 7.6492
+              },
+              {
+                "checkout_seconds": 0.0535,
+                "install_seconds": 7.5135,
+                "build_seconds": 0.0544,
+                "workflow_seconds": 7.628
+              }
+            ],
+            "median_task_build_seconds": 0.0526
+          },
+          {
+            "wall_seconds": 7.8227,
+            "cpu_seconds": 38.2889,
+            "peak_rss_mib": 2047.25,
+            "median_task_checkout_seconds": 0.0532,
+            "median_task_install_seconds": 7.6413,
+            "median_task_workflow_seconds": 7.7664,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0511,
+                "install_seconds": 7.7171,
+                "build_seconds": 0.05,
+                "workflow_seconds": 7.8223
+              },
+              {
+                "checkout_seconds": 0.0529,
+                "install_seconds": 7.6413,
+                "build_seconds": 0.068,
+                "workflow_seconds": 7.7664
+              },
+              {
+                "checkout_seconds": 0.055,
+                "install_seconds": 7.6366,
+                "build_seconds": 0.0646,
+                "workflow_seconds": 7.7613
+              },
+              {
+                "checkout_seconds": 0.056,
+                "install_seconds": 7.6613,
+                "build_seconds": 0.059,
+                "workflow_seconds": 7.7803
+              },
+              {
+                "checkout_seconds": 0.0532,
+                "install_seconds": 7.6326,
+                "build_seconds": 0.0698,
+                "workflow_seconds": 7.7605
+              }
+            ],
+            "median_task_build_seconds": 0.0646
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 0.4111,
+            "cpu_seconds": 2.0692,
+            "peak_rss_mib": 111.94,
+            "median_task_checkout_seconds": 0.3294,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.3862,
+            "tasks": [
+              {
+                "checkout_seconds": 0.3294,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0521,
+                "workflow_seconds": 0.3862
+              },
+              {
+                "checkout_seconds": 0.3018,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0531,
+                "workflow_seconds": 0.3603
+              },
+              {
+                "checkout_seconds": 0.3158,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0487,
+                "workflow_seconds": 0.3699
+              },
+              {
+                "checkout_seconds": 0.339,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0513,
+                "workflow_seconds": 0.394
+              },
+              {
+                "checkout_seconds": 0.3514,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0516,
+                "workflow_seconds": 0.4071
+              }
+            ],
+            "median_task_build_seconds": 0.0516
+          },
+          {
+            "wall_seconds": 0.3813,
+            "cpu_seconds": 2.1061,
+            "peak_rss_mib": 95.92,
+            "median_task_checkout_seconds": 0.2867,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.3395,
+            "tasks": [
+              {
+                "checkout_seconds": 0.2769,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0523,
+                "workflow_seconds": 0.3336
+              },
+              {
+                "checkout_seconds": 0.2649,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0487,
+                "workflow_seconds": 0.318
+              },
+              {
+                "checkout_seconds": 0.3105,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0498,
+                "workflow_seconds": 0.3641
+              },
+              {
+                "checkout_seconds": 0.2867,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0487,
+                "workflow_seconds": 0.3395
+              },
+              {
+                "checkout_seconds": 0.3199,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0495,
+                "workflow_seconds": 0.3736
+              }
+            ],
+            "median_task_build_seconds": 0.0495
+          },
+          {
+            "wall_seconds": 0.4371,
+            "cpu_seconds": 2.1918,
+            "peak_rss_mib": 125.05,
+            "median_task_checkout_seconds": 0.3517,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.4152,
+            "tasks": [
+              {
+                "checkout_seconds": 0.3676,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0553,
+                "workflow_seconds": 0.4285
+              },
+              {
+                "checkout_seconds": 0.3418,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0568,
+                "workflow_seconds": 0.405
+              },
+              {
+                "checkout_seconds": 0.3272,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0598,
+                "workflow_seconds": 0.3932
+              },
+              {
+                "checkout_seconds": 0.3517,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0567,
+                "workflow_seconds": 0.4152
+              },
+              {
+                "checkout_seconds": 0.3718,
+                "install_seconds": 0.0,
+                "build_seconds": 0.0542,
+                "workflow_seconds": 0.43
+              }
+            ],
+            "median_task_build_seconds": 0.0567
+          }
+        ]
+      },
+      "median": {
+        "git-clean": {
+          "wall_seconds": 7.8227,
+          "cpu_seconds": 38.2889,
+          "peak_rss_mib": 2047.25,
+          "median_task_checkout_seconds": 0.0537,
+          "median_task_install_seconds": 7.6413,
+          "median_task_workflow_seconds": 7.7664,
+          "median_task_build_seconds": 0.0541
+        },
+        "graft": {
+          "wall_seconds": 0.4111,
+          "cpu_seconds": 2.1061,
+          "peak_rss_mib": 111.94,
+          "median_task_checkout_seconds": 0.3294,
+          "median_task_install_seconds": 0.0,
+          "median_task_workflow_seconds": 0.3862,
+          "median_task_build_seconds": 0.0516
+        }
+      }
+    },
+    "csharp": {
+      "tools": {
+        "Newtonsoft.Json": "13.0.4",
+        "dotnet": "10.0.402"
+      },
+      "preparation_seconds": 1.8995,
+      "samples": {
+        "git-clean": [
+          {
+            "wall_seconds": 1.6347,
+            "cpu_seconds": 8.6021,
+            "peak_rss_mib": 1729.39,
+            "median_task_checkout_seconds": 0.0325,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.6303,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0334,
+                "install_seconds": 0.0,
+                "build_seconds": 1.5379,
+                "workflow_seconds": 1.6329
+              },
+              {
+                "checkout_seconds": 0.031,
+                "install_seconds": 0.0,
+                "build_seconds": 1.5428,
+                "workflow_seconds": 1.6342
+              },
+              {
+                "checkout_seconds": 0.0331,
+                "install_seconds": 0.0,
+                "build_seconds": 1.5368,
+                "workflow_seconds": 1.6303
+              },
+              {
+                "checkout_seconds": 0.031,
+                "install_seconds": 0.0,
+                "build_seconds": 1.5384,
+                "workflow_seconds": 1.6288
+              },
+              {
+                "checkout_seconds": 0.0325,
+                "install_seconds": 0.0,
+                "build_seconds": 1.5383,
+                "workflow_seconds": 1.6298
+              }
+            ],
+            "median_task_build_seconds": 1.5383
+          },
+          {
+            "wall_seconds": 1.5737,
+            "cpu_seconds": 8.1756,
+            "peak_rss_mib": 1696.09,
+            "median_task_checkout_seconds": 0.0366,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.5703,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0366,
+                "install_seconds": 0.0,
+                "build_seconds": 1.4622,
+                "workflow_seconds": 1.5733
+              },
+              {
+                "checkout_seconds": 0.0366,
+                "install_seconds": 0.0,
+                "build_seconds": 1.4607,
+                "workflow_seconds": 1.5732
+              },
+              {
+                "checkout_seconds": 0.0341,
+                "install_seconds": 0.0,
+                "build_seconds": 1.3839,
+                "workflow_seconds": 1.4817
+              },
+              {
+                "checkout_seconds": 0.0377,
+                "install_seconds": 0.0,
+                "build_seconds": 1.4618,
+                "workflow_seconds": 1.5703
+              },
+              {
+                "checkout_seconds": 0.0366,
+                "install_seconds": 0.0,
+                "build_seconds": 1.4226,
+                "workflow_seconds": 1.5226
+              }
+            ],
+            "median_task_build_seconds": 1.4607
+          },
+          {
+            "wall_seconds": 1.5085,
+            "cpu_seconds": 8.1091,
+            "peak_rss_mib": 1668.91,
+            "median_task_checkout_seconds": 0.0292,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.4742,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0307,
+                "install_seconds": 0.0,
+                "build_seconds": 1.4004,
+                "workflow_seconds": 1.4895
+              },
+              {
+                "checkout_seconds": 0.0278,
+                "install_seconds": 0.0,
+                "build_seconds": 1.3388,
+                "workflow_seconds": 1.4244
+              },
+              {
+                "checkout_seconds": 0.0292,
+                "install_seconds": 0.0,
+                "build_seconds": 1.3808,
+                "workflow_seconds": 1.4742
+              },
+              {
+                "checkout_seconds": 0.0292,
+                "install_seconds": 0.0,
+                "build_seconds": 1.4168,
+                "workflow_seconds": 1.502
+              },
+              {
+                "checkout_seconds": 0.0278,
+                "install_seconds": 0.0,
+                "build_seconds": 1.3807,
+                "workflow_seconds": 1.4698
+              }
+            ],
+            "median_task_build_seconds": 1.3808
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 1.5385,
+            "cpu_seconds": 8.6314,
+            "peak_rss_mib": 1689.08,
+            "median_task_checkout_seconds": 0.195,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.5311,
+            "tasks": [
+              {
+                "checkout_seconds": 0.1735,
+                "install_seconds": 0.0,
+                "build_seconds": 1.2918,
+                "workflow_seconds": 1.5212
+              },
+              {
+                "checkout_seconds": 0.1492,
+                "install_seconds": 0.0,
+                "build_seconds": 1.298,
+                "workflow_seconds": 1.5076
+              },
+              {
+                "checkout_seconds": 0.195,
+                "install_seconds": 0.0,
+                "build_seconds": 1.2827,
+                "workflow_seconds": 1.5349
+              },
+              {
+                "checkout_seconds": 0.2035,
+                "install_seconds": 0.0,
+                "build_seconds": 1.2711,
+                "workflow_seconds": 1.532
+              },
+              {
+                "checkout_seconds": 0.2139,
+                "install_seconds": 0.0,
+                "build_seconds": 1.2651,
+                "workflow_seconds": 1.5311
+              }
+            ],
+            "median_task_build_seconds": 1.2827
+          },
+          {
+            "wall_seconds": 1.5726,
+            "cpu_seconds": 8.8262,
+            "peak_rss_mib": 1686.52,
+            "median_task_checkout_seconds": 0.1851,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.556,
+            "tasks": [
+              {
+                "checkout_seconds": 0.1574,
+                "install_seconds": 0.0,
+                "build_seconds": 1.3071,
+                "workflow_seconds": 1.5221
+              },
+              {
+                "checkout_seconds": 0.1992,
+                "install_seconds": 0.0,
+                "build_seconds": 1.3173,
+                "workflow_seconds": 1.5709
+              },
+              {
+                "checkout_seconds": 0.1285,
+                "install_seconds": 0.0,
+                "build_seconds": 1.3328,
+                "workflow_seconds": 1.5203
+              },
+              {
+                "checkout_seconds": 0.1851,
+                "install_seconds": 0.0,
+                "build_seconds": 1.311,
+                "workflow_seconds": 1.556
+              },
+              {
+                "checkout_seconds": 0.2159,
+                "install_seconds": 0.0,
+                "build_seconds": 1.2918,
+                "workflow_seconds": 1.5649
+              }
+            ],
+            "median_task_build_seconds": 1.311
+          },
+          {
+            "wall_seconds": 1.7326,
+            "cpu_seconds": 8.9827,
+            "peak_rss_mib": 1698.94,
+            "median_task_checkout_seconds": 0.1937,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.6593,
+            "tasks": [
+              {
+                "checkout_seconds": 0.1836,
+                "install_seconds": 0.0,
+                "build_seconds": 1.4064,
+                "workflow_seconds": 1.6478
+              },
+              {
+                "checkout_seconds": 0.1697,
+                "install_seconds": 0.0,
+                "build_seconds": 1.4154,
+                "workflow_seconds": 1.6479
+              },
+              {
+                "checkout_seconds": 0.1937,
+                "install_seconds": 0.0,
+                "build_seconds": 1.4092,
+                "workflow_seconds": 1.6593
+              },
+              {
+                "checkout_seconds": 0.2129,
+                "install_seconds": 0.0,
+                "build_seconds": 1.4078,
+                "workflow_seconds": 1.6778
+              },
+              {
+                "checkout_seconds": 0.2226,
+                "install_seconds": 0.0,
+                "build_seconds": 1.4505,
+                "workflow_seconds": 1.7248
+              }
+            ],
+            "median_task_build_seconds": 1.4092
+          }
+        ]
+      },
+      "median": {
+        "git-clean": {
+          "wall_seconds": 1.5737,
+          "cpu_seconds": 8.1756,
+          "peak_rss_mib": 1696.09,
+          "median_task_checkout_seconds": 0.0325,
+          "median_task_install_seconds": 0.0,
+          "median_task_workflow_seconds": 1.5703,
+          "median_task_build_seconds": 1.4607
+        },
+        "graft": {
+          "wall_seconds": 1.5726,
+          "cpu_seconds": 8.8262,
+          "peak_rss_mib": 1689.08,
+          "median_task_checkout_seconds": 0.1937,
+          "median_task_install_seconds": 0.0,
+          "median_task_workflow_seconds": 1.556,
+          "median_task_build_seconds": 1.311
+        }
+      }
+    },
+    "cpp": {
+      "tools": {
+        "fmt": "11.2.0",
+        "compiler": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+        "source_sha256": "ebb31f63e14048ffba9200bbe27b339ec50226cbe8e96ca8b62ee16a0a4fb1af"
+      },
+      "preparation_seconds": 3.5413,
+      "samples": {
+        "git-clean": [
+          {
+            "wall_seconds": 1.2051,
+            "cpu_seconds": 5.8161,
+            "peak_rss_mib": 782.89,
+            "median_task_checkout_seconds": 0.0356,
+            "median_task_install_seconds": 0.9579,
+            "median_task_workflow_seconds": 1.1939,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0334,
+                "install_seconds": 0.9652,
+                "build_seconds": 0.1865,
+                "workflow_seconds": 1.1939
+              },
+              {
+                "checkout_seconds": 0.0357,
+                "install_seconds": 0.9681,
+                "build_seconds": 0.196,
+                "workflow_seconds": 1.2036
+              },
+              {
+                "checkout_seconds": 0.0346,
+                "install_seconds": 0.9579,
+                "build_seconds": 0.1916,
+                "workflow_seconds": 1.1958
+              },
+              {
+                "checkout_seconds": 0.0385,
+                "install_seconds": 0.9556,
+                "build_seconds": 0.1883,
+                "workflow_seconds": 1.1903
+              },
+              {
+                "checkout_seconds": 0.0356,
+                "install_seconds": 0.9475,
+                "build_seconds": 0.1969,
+                "workflow_seconds": 1.1877
+              }
+            ],
+            "median_task_build_seconds": 0.1916
+          },
+          {
+            "wall_seconds": 1.2127,
+            "cpu_seconds": 5.8347,
+            "peak_rss_mib": 785.36,
+            "median_task_checkout_seconds": 0.0382,
+            "median_task_install_seconds": 0.9638,
+            "median_task_workflow_seconds": 1.1913,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0395,
+                "install_seconds": 0.9638,
+                "build_seconds": 0.1817,
+                "workflow_seconds": 1.1913
+              },
+              {
+                "checkout_seconds": 0.0381,
+                "install_seconds": 0.9631,
+                "build_seconds": 0.1895,
+                "workflow_seconds": 1.1949
+              },
+              {
+                "checkout_seconds": 0.0382,
+                "install_seconds": 0.9479,
+                "build_seconds": 0.1986,
+                "workflow_seconds": 1.1905
+              },
+              {
+                "checkout_seconds": 0.0392,
+                "install_seconds": 0.9751,
+                "build_seconds": 0.1877,
+                "workflow_seconds": 1.2061
+              },
+              {
+                "checkout_seconds": 0.0362,
+                "install_seconds": 0.97,
+                "build_seconds": 0.1804,
+                "workflow_seconds": 1.1901
+              }
+            ],
+            "median_task_build_seconds": 0.1877
+          },
+          {
+            "wall_seconds": 1.2105,
+            "cpu_seconds": 5.8553,
+            "peak_rss_mib": 778.05,
+            "median_task_checkout_seconds": 0.04,
+            "median_task_install_seconds": 0.9602,
+            "median_task_workflow_seconds": 1.2027,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0355,
+                "install_seconds": 0.9611,
+                "build_seconds": 0.1839,
+                "workflow_seconds": 1.1876
+              },
+              {
+                "checkout_seconds": 0.0455,
+                "install_seconds": 0.9602,
+                "build_seconds": 0.197,
+                "workflow_seconds": 1.209
+              },
+              {
+                "checkout_seconds": 0.0389,
+                "install_seconds": 0.9576,
+                "build_seconds": 0.1898,
+                "workflow_seconds": 1.1977
+              },
+              {
+                "checkout_seconds": 0.0401,
+                "install_seconds": 0.9665,
+                "build_seconds": 0.1949,
+                "workflow_seconds": 1.2047
+              },
+              {
+                "checkout_seconds": 0.04,
+                "install_seconds": 0.96,
+                "build_seconds": 0.1945,
+                "workflow_seconds": 1.2027
+              }
+            ],
+            "median_task_build_seconds": 0.1945
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 0.5915,
+            "cpu_seconds": 2.4985,
+            "peak_rss_mib": 357.39,
+            "median_task_checkout_seconds": 0.3802,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.5638,
+            "tasks": [
+              {
+                "checkout_seconds": 0.3991,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1764,
+                "workflow_seconds": 0.5794
+              },
+              {
+                "checkout_seconds": 0.362,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1757,
+                "workflow_seconds": 0.5425
+              },
+              {
+                "checkout_seconds": 0.3729,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1834,
+                "workflow_seconds": 0.561
+              },
+              {
+                "checkout_seconds": 0.4046,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1761,
+                "workflow_seconds": 0.5847
+              },
+              {
+                "checkout_seconds": 0.3802,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1783,
+                "workflow_seconds": 0.5638
+              }
+            ],
+            "median_task_build_seconds": 0.1764
+          },
+          {
+            "wall_seconds": 0.5204,
+            "cpu_seconds": 2.3798,
+            "peak_rss_mib": 321.08,
+            "median_task_checkout_seconds": 0.3134,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.5029,
+            "tasks": [
+              {
+                "checkout_seconds": 0.3134,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1842,
+                "workflow_seconds": 0.5029
+              },
+              {
+                "checkout_seconds": 0.2846,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1869,
+                "workflow_seconds": 0.4776
+              },
+              {
+                "checkout_seconds": 0.2992,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1843,
+                "workflow_seconds": 0.4887
+              },
+              {
+                "checkout_seconds": 0.3352,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1772,
+                "workflow_seconds": 0.5162
+              },
+              {
+                "checkout_seconds": 0.3219,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1787,
+                "workflow_seconds": 0.5054
+              }
+            ],
+            "median_task_build_seconds": 0.1842
+          },
+          {
+            "wall_seconds": 0.5237,
+            "cpu_seconds": 2.4845,
+            "peak_rss_mib": 317.83,
+            "median_task_checkout_seconds": 0.3155,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.5015,
+            "tasks": [
+              {
+                "checkout_seconds": 0.2805,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1827,
+                "workflow_seconds": 0.4676
+              },
+              {
+                "checkout_seconds": 0.3032,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1828,
+                "workflow_seconds": 0.492
+              },
+              {
+                "checkout_seconds": 0.3155,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1813,
+                "workflow_seconds": 0.5015
+              },
+              {
+                "checkout_seconds": 0.3256,
+                "install_seconds": 0.0,
+                "build_seconds": 0.1789,
+                "workflow_seconds": 0.5083
+              },
+              {
+                "checkout_seconds": 0.3389,
+                "install_seconds": 0.0,
+                "build_seconds": 0.173,
+                "workflow_seconds": 0.5158
+              }
+            ],
+            "median_task_build_seconds": 0.1813
+          }
+        ]
+      },
+      "median": {
+        "git-clean": {
+          "wall_seconds": 1.2105,
+          "cpu_seconds": 5.8347,
+          "peak_rss_mib": 782.89,
+          "median_task_checkout_seconds": 0.0382,
+          "median_task_install_seconds": 0.9602,
+          "median_task_workflow_seconds": 1.1939,
+          "median_task_build_seconds": 0.1916
+        },
+        "graft": {
+          "wall_seconds": 0.5237,
+          "cpu_seconds": 2.4845,
+          "peak_rss_mib": 321.08,
+          "median_task_checkout_seconds": 0.3155,
+          "median_task_install_seconds": 0.0,
+          "median_task_workflow_seconds": 0.5029,
+          "median_task_build_seconds": 0.1813
+        }
+      }
+    },
+    "java": {
+      "tools": {
+        "jackson": "2.19.2",
+        "javac": "javac 21.0.12.1",
+        "jars": {
+          "jackson-core-2.19.2.jar": "aa77eaf29293a868c47372194f7c5287d77d9370b04ea25d3fffc1e4904b5880",
+          "jackson-annotations-2.19.2.jar": "e516743a316dcf83c572ffc9cb6e8c5e8c134880c8c5155b02f7b34e9c5dc3cf",
+          "jackson-databind-2.19.2.jar": "0a1bd4e9b0d670e632d40ee8c625ad376233502f03c2f5889baea95d025b47a7"
+        }
+      },
+      "preparation_seconds": 2.4077,
+      "samples": {
+        "git-clean": [
+          {
+            "wall_seconds": 0.7816,
+            "cpu_seconds": 4.8668,
+            "peak_rss_mib": 481.03,
+            "median_task_checkout_seconds": 0.0312,
+            "median_task_install_seconds": 0.0284,
+            "median_task_workflow_seconds": 0.6855,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0327,
+                "install_seconds": 0.0284,
+                "build_seconds": 0.4656,
+                "workflow_seconds": 0.7183
+              },
+              {
+                "checkout_seconds": 0.0312,
+                "install_seconds": 0.0265,
+                "build_seconds": 0.4482,
+                "workflow_seconds": 0.682
+              },
+              {
+                "checkout_seconds": 0.0338,
+                "install_seconds": 0.0344,
+                "build_seconds": 0.4356,
+                "workflow_seconds": 0.6827
+              },
+              {
+                "checkout_seconds": 0.0308,
+                "install_seconds": 0.0344,
+                "build_seconds": 0.5164,
+                "workflow_seconds": 0.7763
+              },
+              {
+                "checkout_seconds": 0.0291,
+                "install_seconds": 0.0276,
+                "build_seconds": 0.4454,
+                "workflow_seconds": 0.6855
+              }
+            ],
+            "median_task_build_seconds": 0.4482
+          },
+          {
+            "wall_seconds": 0.7273,
+            "cpu_seconds": 4.961,
+            "peak_rss_mib": 466.3,
+            "median_task_checkout_seconds": 0.0341,
+            "median_task_install_seconds": 0.0299,
+            "median_task_workflow_seconds": 0.6864,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0358,
+                "install_seconds": 0.029,
+                "build_seconds": 0.4824,
+                "workflow_seconds": 0.711
+              },
+              {
+                "checkout_seconds": 0.0326,
+                "install_seconds": 0.0353,
+                "build_seconds": 0.4296,
+                "workflow_seconds": 0.6813
+              },
+              {
+                "checkout_seconds": 0.0357,
+                "install_seconds": 0.0273,
+                "build_seconds": 0.4648,
+                "workflow_seconds": 0.6864
+              },
+              {
+                "checkout_seconds": 0.0339,
+                "install_seconds": 0.0307,
+                "build_seconds": 0.4679,
+                "workflow_seconds": 0.7002
+              },
+              {
+                "checkout_seconds": 0.0341,
+                "install_seconds": 0.0299,
+                "build_seconds": 0.4525,
+                "workflow_seconds": 0.6855
+              }
+            ],
+            "median_task_build_seconds": 0.4648
+          },
+          {
+            "wall_seconds": 0.7968,
+            "cpu_seconds": 5.1421,
+            "peak_rss_mib": 455.03,
+            "median_task_checkout_seconds": 0.0378,
+            "median_task_install_seconds": 0.0344,
+            "median_task_workflow_seconds": 0.7562,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0355,
+                "install_seconds": 0.0317,
+                "build_seconds": 0.5098,
+                "workflow_seconds": 0.7475
+              },
+              {
+                "checkout_seconds": 0.0353,
+                "install_seconds": 0.0349,
+                "build_seconds": 0.4824,
+                "workflow_seconds": 0.7578
+              },
+              {
+                "checkout_seconds": 0.0382,
+                "install_seconds": 0.0384,
+                "build_seconds": 0.5145,
+                "workflow_seconds": 0.7786
+              },
+              {
+                "checkout_seconds": 0.0402,
+                "install_seconds": 0.0277,
+                "build_seconds": 0.4648,
+                "workflow_seconds": 0.7413
+              },
+              {
+                "checkout_seconds": 0.0378,
+                "install_seconds": 0.0344,
+                "build_seconds": 0.5155,
+                "workflow_seconds": 0.7562
+              }
+            ],
+            "median_task_build_seconds": 0.5098
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 1.1484,
+            "cpu_seconds": 6.1049,
+            "peak_rss_mib": 459.08,
+            "median_task_checkout_seconds": 0.4088,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 1.0953,
+            "tasks": [
+              {
+                "checkout_seconds": 0.3821,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4616,
+                "workflow_seconds": 1.0177
+              },
+              {
+                "checkout_seconds": 0.4088,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4883,
+                "workflow_seconds": 1.0953
+              },
+              {
+                "checkout_seconds": 0.4494,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4991,
+                "workflow_seconds": 1.1221
+              },
+              {
+                "checkout_seconds": 0.3921,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4865,
+                "workflow_seconds": 1.0496
+              },
+              {
+                "checkout_seconds": 0.4287,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5203,
+                "workflow_seconds": 1.1412
+              }
+            ],
+            "median_task_build_seconds": 0.4883
+          },
+          {
+            "wall_seconds": 0.9792,
+            "cpu_seconds": 6.0663,
+            "peak_rss_mib": 450.02,
+            "median_task_checkout_seconds": 0.2911,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.9432,
+            "tasks": [
+              {
+                "checkout_seconds": 0.2717,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5053,
+                "workflow_seconds": 0.9484
+              },
+              {
+                "checkout_seconds": 0.2573,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4665,
+                "workflow_seconds": 0.9195
+              },
+              {
+                "checkout_seconds": 0.2911,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5034,
+                "workflow_seconds": 0.9432
+              },
+              {
+                "checkout_seconds": 0.2999,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5079,
+                "workflow_seconds": 0.9744
+              },
+              {
+                "checkout_seconds": 0.323,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4421,
+                "workflow_seconds": 0.9134
+              }
+            ],
+            "median_task_build_seconds": 0.5034
+          },
+          {
+            "wall_seconds": 0.9877,
+            "cpu_seconds": 6.1255,
+            "peak_rss_mib": 429.59,
+            "median_task_checkout_seconds": 0.3031,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.9148,
+            "tasks": [
+              {
+                "checkout_seconds": 0.2726,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4125,
+                "workflow_seconds": 0.8767
+              },
+              {
+                "checkout_seconds": 0.2838,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4424,
+                "workflow_seconds": 0.9148
+              },
+              {
+                "checkout_seconds": 0.3341,
+                "install_seconds": 0.0,
+                "build_seconds": 0.5094,
+                "workflow_seconds": 0.981
+              },
+              {
+                "checkout_seconds": 0.3031,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4346,
+                "workflow_seconds": 0.9144
+              },
+              {
+                "checkout_seconds": 0.3155,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4919,
+                "workflow_seconds": 0.9417
+              }
+            ],
+            "median_task_build_seconds": 0.4424
+          }
+        ]
+      },
+      "median": {
+        "git-clean": {
+          "wall_seconds": 0.7816,
+          "cpu_seconds": 4.961,
+          "peak_rss_mib": 466.3,
+          "median_task_checkout_seconds": 0.0341,
+          "median_task_install_seconds": 0.0299,
+          "median_task_workflow_seconds": 0.6864,
+          "median_task_build_seconds": 0.4648
+        },
+        "graft": {
+          "wall_seconds": 0.9877,
+          "cpu_seconds": 6.1049,
+          "peak_rss_mib": 450.02,
+          "median_task_checkout_seconds": 0.3031,
+          "median_task_install_seconds": 0.0,
+          "median_task_workflow_seconds": 0.9432,
+          "median_task_build_seconds": 0.4883
+        }
+      }
+    },
+    "php": {
+      "tools": {
+        "php-parser": "5.5.0",
+        "php": "PHP 8.4.6 (cli) (built: Apr  8 2025 19:55:31) (NTS)",
+        "composer": "Composer version 2.8.8 2025-04-04 16:56:46"
+      },
+      "preparation_seconds": 3.599,
+      "samples": {
+        "git-clean": [
+          {
+            "wall_seconds": 0.5235,
+            "cpu_seconds": 2.6761,
+            "peak_rss_mib": 265.0,
+            "median_task_checkout_seconds": 0.0309,
+            "median_task_install_seconds": 0.3538,
+            "median_task_workflow_seconds": 0.5046,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0319,
+                "install_seconds": 0.3554,
+                "build_seconds": null,
+                "workflow_seconds": 0.5046
+              },
+              {
+                "checkout_seconds": 0.0294,
+                "install_seconds": 0.3531,
+                "build_seconds": null,
+                "workflow_seconds": 0.5046
+              },
+              {
+                "checkout_seconds": 0.033,
+                "install_seconds": 0.3617,
+                "build_seconds": null,
+                "workflow_seconds": 0.5151
+              },
+              {
+                "checkout_seconds": 0.0287,
+                "install_seconds": 0.3375,
+                "build_seconds": null,
+                "workflow_seconds": 0.4915
+              },
+              {
+                "checkout_seconds": 0.0309,
+                "install_seconds": 0.3538,
+                "build_seconds": null,
+                "workflow_seconds": 0.5086
+              }
+            ]
+          },
+          {
+            "wall_seconds": 0.5311,
+            "cpu_seconds": 2.6559,
+            "peak_rss_mib": 265.62,
+            "median_task_checkout_seconds": 0.0311,
+            "median_task_install_seconds": 0.3512,
+            "median_task_workflow_seconds": 0.5017,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0293,
+                "install_seconds": 0.3346,
+                "build_seconds": null,
+                "workflow_seconds": 0.4943
+              },
+              {
+                "checkout_seconds": 0.035,
+                "install_seconds": 0.3473,
+                "build_seconds": null,
+                "workflow_seconds": 0.5013
+              },
+              {
+                "checkout_seconds": 0.0291,
+                "install_seconds": 0.3685,
+                "build_seconds": null,
+                "workflow_seconds": 0.5138
+              },
+              {
+                "checkout_seconds": 0.0329,
+                "install_seconds": 0.3512,
+                "build_seconds": null,
+                "workflow_seconds": 0.5044
+              },
+              {
+                "checkout_seconds": 0.0311,
+                "install_seconds": 0.3567,
+                "build_seconds": null,
+                "workflow_seconds": 0.5017
+              }
+            ]
+          },
+          {
+            "wall_seconds": 0.5379,
+            "cpu_seconds": 2.7535,
+            "peak_rss_mib": 265.2,
+            "median_task_checkout_seconds": 0.0305,
+            "median_task_install_seconds": 0.3638,
+            "median_task_workflow_seconds": 0.5164,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0304,
+                "install_seconds": 0.3606,
+                "build_seconds": null,
+                "workflow_seconds": 0.5179
+              },
+              {
+                "checkout_seconds": 0.0348,
+                "install_seconds": 0.3679,
+                "build_seconds": null,
+                "workflow_seconds": 0.5213
+              },
+              {
+                "checkout_seconds": 0.0317,
+                "install_seconds": 0.3665,
+                "build_seconds": null,
+                "workflow_seconds": 0.5164
+              },
+              {
+                "checkout_seconds": 0.0298,
+                "install_seconds": 0.3638,
+                "build_seconds": null,
+                "workflow_seconds": 0.5125
+              },
+              {
+                "checkout_seconds": 0.0305,
+                "install_seconds": 0.3611,
+                "build_seconds": null,
+                "workflow_seconds": 0.5135
+              }
+            ]
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 0.6319,
+            "cpu_seconds": 2.4932,
+            "peak_rss_mib": 75.34,
+            "median_task_checkout_seconds": 0.4485,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.5938,
+            "tasks": [
+              {
+                "checkout_seconds": 0.4106,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.534
+              },
+              {
+                "checkout_seconds": 0.426,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.5427
+              },
+              {
+                "checkout_seconds": 0.4485,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.5938
+              },
+              {
+                "checkout_seconds": 0.4593,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.6084
+              },
+              {
+                "checkout_seconds": 0.4683,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.6243
+              }
+            ]
+          },
+          {
+            "wall_seconds": 0.6771,
+            "cpu_seconds": 2.4506,
+            "peak_rss_mib": 110.7,
+            "median_task_checkout_seconds": 0.5194,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.638,
+            "tasks": [
+              {
+                "checkout_seconds": 0.4761,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.5999
+              },
+              {
+                "checkout_seconds": 0.5194,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.638
+              },
+              {
+                "checkout_seconds": 0.5061,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.6254
+              },
+              {
+                "checkout_seconds": 0.5395,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.6544
+              },
+              {
+                "checkout_seconds": 0.5283,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.6486
+              }
+            ]
+          },
+          {
+            "wall_seconds": 0.6076,
+            "cpu_seconds": 2.4922,
+            "peak_rss_mib": 98.27,
+            "median_task_checkout_seconds": 0.4587,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.5833,
+            "tasks": [
+              {
+                "checkout_seconds": 0.4266,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.5463
+              },
+              {
+                "checkout_seconds": 0.4463,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.5693
+              },
+              {
+                "checkout_seconds": 0.4709,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.5861
+              },
+              {
+                "checkout_seconds": 0.4587,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.5833
+              },
+              {
+                "checkout_seconds": 0.4796,
+                "install_seconds": 0.0,
+                "build_seconds": null,
+                "workflow_seconds": 0.5997
+              }
+            ]
+          }
+        ]
+      },
+      "median": {
+        "git-clean": {
+          "wall_seconds": 0.5311,
+          "cpu_seconds": 2.6761,
+          "peak_rss_mib": 265.2,
+          "median_task_checkout_seconds": 0.0309,
+          "median_task_install_seconds": 0.3538,
+          "median_task_workflow_seconds": 0.5046
+        },
+        "graft": {
+          "wall_seconds": 0.6319,
+          "cpu_seconds": 2.4922,
+          "peak_rss_mib": 98.27,
+          "median_task_checkout_seconds": 0.4587,
+          "median_task_install_seconds": 0.0,
+          "median_task_workflow_seconds": 0.5938
+        }
+      }
+    },
+    "go": {
+      "tools": {
+        "x/text": "v0.22.0",
+        "go": "go version go1.27.4 darwin/arm64"
+      },
+      "preparation_seconds": 5.7505,
+      "samples": {
+        "git-clean": [
+          {
+            "wall_seconds": 7.2773,
+            "cpu_seconds": 34.4099,
+            "peak_rss_mib": 1503.81,
+            "median_task_checkout_seconds": 0.0652,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 7.0605,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0635,
+                "install_seconds": 0.0,
+                "build_seconds": 6.8839,
+                "workflow_seconds": 6.9554
+              },
+              {
+                "checkout_seconds": 0.0852,
+                "install_seconds": 0.0,
+                "build_seconds": 6.8027,
+                "workflow_seconds": 6.8968
+              },
+              {
+                "checkout_seconds": 0.0715,
+                "install_seconds": 0.0,
+                "build_seconds": 7.1816,
+                "workflow_seconds": 7.2589
+              },
+              {
+                "checkout_seconds": 0.0652,
+                "install_seconds": 0.0,
+                "build_seconds": 6.9874,
+                "workflow_seconds": 7.0605
+              },
+              {
+                "checkout_seconds": 0.063,
+                "install_seconds": 0.0,
+                "build_seconds": 7.0879,
+                "workflow_seconds": 7.1584
+              }
+            ],
+            "median_task_build_seconds": 6.9874
+          },
+          {
+            "wall_seconds": 6.276,
+            "cpu_seconds": 34.037,
+            "peak_rss_mib": 1447.16,
+            "median_task_checkout_seconds": 0.0412,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 6.0538,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0488,
+                "install_seconds": 0.0,
+                "build_seconds": 5.7812,
+                "workflow_seconds": 5.8514
+              },
+              {
+                "checkout_seconds": 0.0412,
+                "install_seconds": 0.0,
+                "build_seconds": 6.2165,
+                "workflow_seconds": 6.2653
+              },
+              {
+                "checkout_seconds": 0.0465,
+                "install_seconds": 0.0,
+                "build_seconds": 5.9967,
+                "workflow_seconds": 6.0538
+              },
+              {
+                "checkout_seconds": 0.038,
+                "install_seconds": 0.0,
+                "build_seconds": 6.2054,
+                "workflow_seconds": 6.2515
+              },
+              {
+                "checkout_seconds": 0.0384,
+                "install_seconds": 0.0,
+                "build_seconds": 5.102,
+                "workflow_seconds": 5.1705
+              }
+            ],
+            "median_task_build_seconds": 5.9967
+          },
+          {
+            "wall_seconds": 7.1573,
+            "cpu_seconds": 34.1404,
+            "peak_rss_mib": 1624.41,
+            "median_task_checkout_seconds": 0.0668,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 6.976,
+            "tasks": [
+              {
+                "checkout_seconds": 0.0714,
+                "install_seconds": 0.0,
+                "build_seconds": 6.8828,
+                "workflow_seconds": 6.9684
+              },
+              {
+                "checkout_seconds": 0.069,
+                "install_seconds": 0.0,
+                "build_seconds": 6.9179,
+                "workflow_seconds": 7.0021
+              },
+              {
+                "checkout_seconds": 0.0604,
+                "install_seconds": 0.0,
+                "build_seconds": 6.9085,
+                "workflow_seconds": 6.976
+              },
+              {
+                "checkout_seconds": 0.0668,
+                "install_seconds": 0.0,
+                "build_seconds": 7.07,
+                "workflow_seconds": 7.1446
+              },
+              {
+                "checkout_seconds": 0.0653,
+                "install_seconds": 0.0,
+                "build_seconds": 6.5254,
+                "workflow_seconds": 6.6006
+              }
+            ],
+            "median_task_build_seconds": 6.9085
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 0.7213,
+            "cpu_seconds": 2.0084,
+            "peak_rss_mib": 394.88,
+            "median_task_checkout_seconds": 0.3739,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.7103,
+            "tasks": [
+              {
+                "checkout_seconds": 0.3194,
+                "install_seconds": 0.0,
+                "build_seconds": 0.3819,
+                "workflow_seconds": 0.7134
+              },
+              {
+                "checkout_seconds": 0.3583,
+                "install_seconds": 0.0,
+                "build_seconds": 0.3465,
+                "workflow_seconds": 0.7171
+              },
+              {
+                "checkout_seconds": 0.4071,
+                "install_seconds": 0.0,
+                "build_seconds": 0.2919,
+                "workflow_seconds": 0.7078
+              },
+              {
+                "checkout_seconds": 0.4222,
+                "install_seconds": 0.0,
+                "build_seconds": 0.2783,
+                "workflow_seconds": 0.7103
+              },
+              {
+                "checkout_seconds": 0.3739,
+                "install_seconds": 0.0,
+                "build_seconds": 0.322,
+                "workflow_seconds": 0.7041
+              }
+            ],
+            "median_task_build_seconds": 0.322
+          },
+          {
+            "wall_seconds": 0.7118,
+            "cpu_seconds": 2.0323,
+            "peak_rss_mib": 171.23,
+            "median_task_checkout_seconds": 0.3914,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.6504,
+            "tasks": [
+              {
+                "checkout_seconds": 0.3486,
+                "install_seconds": 0.0,
+                "build_seconds": 0.2523,
+                "workflow_seconds": 0.6144
+              },
+              {
+                "checkout_seconds": 0.3069,
+                "install_seconds": 0.0,
+                "build_seconds": 0.2362,
+                "workflow_seconds": 0.5515
+              },
+              {
+                "checkout_seconds": 0.456,
+                "install_seconds": 0.0,
+                "build_seconds": 0.2319,
+                "workflow_seconds": 0.6955
+              },
+              {
+                "checkout_seconds": 0.4361,
+                "install_seconds": 0.0,
+                "build_seconds": 0.2179,
+                "workflow_seconds": 0.6647
+              },
+              {
+                "checkout_seconds": 0.3914,
+                "install_seconds": 0.0,
+                "build_seconds": 0.2501,
+                "workflow_seconds": 0.6504
+              }
+            ],
+            "median_task_build_seconds": 0.2362
+          },
+          {
+            "wall_seconds": 0.7783,
+            "cpu_seconds": 2.0944,
+            "peak_rss_mib": 402.41,
+            "median_task_checkout_seconds": 0.4024,
+            "median_task_install_seconds": 0.0,
+            "median_task_workflow_seconds": 0.7554,
+            "tasks": [
+              {
+                "checkout_seconds": 0.3662,
+                "install_seconds": 0.0,
+                "build_seconds": 0.3875,
+                "workflow_seconds": 0.7608
+              },
+              {
+                "checkout_seconds": 0.4024,
+                "install_seconds": 0.0,
+                "build_seconds": 0.347,
+                "workflow_seconds": 0.7554
+              },
+              {
+                "checkout_seconds": 0.3082,
+                "install_seconds": 0.0,
+                "build_seconds": 0.4357,
+                "workflow_seconds": 0.7513
+              },
+              {
+                "checkout_seconds": 0.44,
+                "install_seconds": 0.0,
+                "build_seconds": 0.3202,
+                "workflow_seconds": 0.7688
+              },
+              {
+                "checkout_seconds": 0.4683,
+                "install_seconds": 0.0,
+                "build_seconds": 0.2669,
+                "workflow_seconds": 0.7442
+              }
+            ],
+            "median_task_build_seconds": 0.347
+          }
+        ]
+      },
+      "median": {
+        "git-clean": {
+          "wall_seconds": 7.1573,
+          "cpu_seconds": 34.1404,
+          "peak_rss_mib": 1503.81,
+          "median_task_checkout_seconds": 0.0652,
+          "median_task_install_seconds": 0.0,
+          "median_task_workflow_seconds": 6.976,
+          "median_task_build_seconds": 6.9085
+        },
+        "graft": {
+          "wall_seconds": 0.7213,
+          "cpu_seconds": 2.0323,
+          "peak_rss_mib": 394.88,
+          "median_task_checkout_seconds": 0.3914,
+          "median_task_install_seconds": 0.0,
+          "median_task_workflow_seconds": 0.7103,
+          "median_task_build_seconds": 0.322
+        }
+      }
+    }
+  }
+}

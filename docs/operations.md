@@ -117,10 +117,60 @@ An empty package list requests a locked installation or fetch. `git graft deps a
 | Package manager | Reuse across grafts | Per-graft work |
 | --- | --- | --- |
 | npm | A compatible registered installation can attach automatically on a copy-on-write volume. The npm download cache is shared across managed commands. | Each graft has its own manifest, lockfile and writable installation. An addition can change transitive packages and metadata. |
-| Cargo | `git graft exec` and `deps add` use a project-level `CARGO_HOME` for crate downloads and Git sources. This needs no registration. | Each graft has its own manifests, lockfile, Cargo target and build directories. A build can compile the same crate in two grafts. |
-| NuGet | Register `dotnet` with `NUGET_PACKAGES` to give SDK-style projects one package store per Graft project. NuGet can reuse several cached versions side by side. | Restore generates each project's `obj/project.assets.json`. Builds normally write under `bin/` and `obj/`. Legacy `packages.config` projects can also copy packages into a project directory. |
+| Cargo | `git graft exec` and `deps add` use a project-level `CARGO_HOME` for crate downloads and Git sources. With `sccache` on `PATH` and no `RUSTC_WRAPPER` set, managed builds use the project’s compiler cache. Check that a build in a fresh graft records cache hits. | Each graft has its own manifests, lockfile, Cargo target and build directories. Cargo compiles crates that miss the cache. |
+| NuGet | Graft sets `NUGET_PACKAGES` for managed commands by default, giving SDK-style projects one package store per Graft project. NuGet can reuse several cached versions side by side. | Restore generates each project's `obj/project.assets.json`. Builds normally write under `bin/` and `obj/`. Legacy `packages.config` projects can also copy packages into a project directory. |
 
 Adding a package in one graft changes that graft’s declarations and resolved versions. Other grafts use a cached version when their own project files request it. Programs run directly from a terminal use the terminal’s environment. [Cargo cache](https://doc.rust-lang.org/cargo/guide/cargo-home.html) · [NuGet package storage](https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders) · [NuGet restore](https://learn.microsoft.com/en-us/nuget/consume-packages/package-restore)
+
+## Share dependencies across grafts
+
+An ordinary full `git graft add` applies dependency sharing. Managed commands receive the project’s caches, and declared dependency directories attach during graft creation. npm, pnpm, Bun, uv and Cargo have built-in cache paths. NuGet, Go and pip receive `NUGET_PACKAGES`, `GOCACHE`, `GOMODCACHE` and `PIP_CACHE_DIR` automatically. Build outputs such as `target/`, `bin/`, `obj/` and `dist/` stay private to each graft.
+
+To give every shell command issued by an agent the same cache environment, launch the agent through `git graft exec NAME --lease TOKEN -- PROGRAM`. A launcher that starts processes itself can use `git graft status NAME --env` to prepare the cache directories and read the built-in and configured variables under `dependency_cache_env`. An unrelated terminal started outside Graft keeps its own environment. Attached directories are already present for terminal builds.
+
+The repository owner can enforce sharing for full grafts with `git config --local graft.requireDependencySharing true`, or use `--global` to enforce it on this machine. In that mode a full `add --no-deps` is refused, including a full MCP add from a host without execution permission. A cold cache still permits a normal build. Sparse and empty grafts keep their source-only behavior.
+
+For another tool with a concurrent cache, add its documented variable once. For example:
+
+```sh
+git config --global --add graft.sharedCacheEnv CCACHE_DIR
+```
+
+Each project gets its own directory per variable. A project declaration takes precedence over the machine default for that variable. Keep application binaries, generated project files and other mutable outputs private. Tools without concurrent stores can reuse relocatable dependency directories.
+
+For a team or a project with several tools, commit its settings under `dependencies` in the primary checkout’s `.graftconfig`. This example shares a package cache for .NET and an already-compiled native dependency directory for C consumers:
+
+```json
+{
+  "dependencies": [
+    {"manager": "dotnet", "cache_env": "NUGET_PACKAGES"},
+    {
+      "manager": "cc",
+      "install_dir": "third_party/native",
+      "inputs": ["native.lock", "native-build-settings.txt"],
+      "key": "arm64-clang18-release"
+    }
+  ]
+}
+```
+
+The repository owner activates these checked-in settings once with **`git graft deps setup`** in the primary checkout. A full graft refuses a new or changed team policy until it is activated, which includes one that arrives with a pull or a branch switch in the primary checkout. Until then, `git graft add NAME --no-deps` creates a graft without shared dependencies. For a machine-owned policy, put the same list in an untracked `.graftconfig.local` instead. The next full add applies it automatically. The example names are project-defined. A new tool needs no changes to Graft. A tool that takes a cache flag can declare `cache_args`, such as `["-Dmaven.repo.local={cache}"]`. Flags apply to commands selecting that manager. Environment variables apply to all managed commands, including MCP `graft_exec`. `git graft status NAME --env` lists them under `dependency_cache_env`.
+
+For an `install_dir`, declare every tracked input and use a key covering the toolchain, ABI and options. The directory must be ignored, relocatable and contain only reusable dependencies. After the primary install or dependency build finishes, run setup to capture it. If the directory is missing, setup reports `pending` and still configures the caches. Run setup again after the install completes. Matching full grafts on a copy-on-write filesystem get a private writable copy automatically, usable from a plain terminal. With a different lockfile or an unsupported filesystem, run the ordinary install in the graft.
+
+Run setup again to activate edits to a checked-in policy, including removing or emptying the list. It replaces registrations it previously managed and preserves separate manual registrations. A tool the list manages belongs to the list: `git graft deps manager add` refuses its name, and refuses an install directory that overlaps one the list manages. If the project’s registrations cannot be read, managed commands still run without the configured variables, and `exec`, `deps add` and `status --env` report `registered_manager` as `unavailable`. An untracked `.graftconfig.local` can override the shared list, including with an empty list. Remove a machine default with `git config --global --unset-all graft.sharedCacheEnv CCACHE_DIR`.
+
+### Choose how a tool shares
+
+An agent can configure dependency sharing through these same steps for any language or build tool.
+
+1. **A cache the tool already has.** If the tool keeps downloads or compiled units in a store that several processes can use at once, point it at a project cache. Use a built-in variable when there is one, otherwise `graft.sharedCacheEnv`, or `cache_env` or `cache_args` under `dependencies`. Verify reuse on the first build in a different graft using the tool’s cache statistics. Rust projects can use sccache, and C and C++ projects can add `CCACHE_DIR`.
+2. **A dependency-only directory you prepare.** If the tool installs or builds its dependencies into a relocatable directory, prepare it once in the primary checkout and declare it as an `install_dir` with its inputs and key. Activate tracked settings with `deps setup`. On a copy-on-write filesystem, matching grafts get their own copy.
+3. **An ordinary build.** Everything else builds normally in each graft, with private outputs, as does an `install_dir` whose receipt is not `attached`. The caches above still save the downloads.
+
+Keep application build outputs such as `target/`, `bin/`, `obj/` and `dist/` private. These directories mix your own code with dependencies and can hold absolute paths.
+
+sccache 0.18.0 hashes the absolute Cargo target and build directory variables, so managed builds with unique directory values can get zero hits. A Cargo launcher can take the paths from `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`, unset those variables, and pass the same paths as `--target-dir` and `--config build.build-dir="…"`. Graft’s private outputs and project compiler cache still apply. [Rust application builds](benchmarks.md#rust-application-builds)
 
 ## Register a package manager
 

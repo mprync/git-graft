@@ -71,6 +71,8 @@ npm ci
 git graft deps share --key node24
 ```
 
+Dependency sharing is the default for full grafts. Managed builds use project-scoped package caches, and each graft keeps its own writable build outputs. Owners can declare custom tools and reusable dependency directories, and enforce sharing with `git config graft.requireDependencySharing true`. [Defaults, agent launch and project setup](docs/operations.md#share-dependencies-across-grafts).
+
 Need your `.env` too? Add `--include .env`. You can keep defaults like that, and setup hooks, in a [`.graftconfig`](docs/operations.md#configure-a-project).
 
 ## Hand it to your agents

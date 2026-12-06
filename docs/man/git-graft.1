@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH git-graft 1  "git-graft 0.4.0" 
+.TH git-graft 1  "git-graft 0.5.0" 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
@@ -73,7 +73,7 @@ Check Git support and whether grafts can share files
 Run a program inside a graft
 .TP
 \fBdeps\fR
-Install and reuse dependencies
+Install and reuse dependencies. Use `deps setup` to configure sharing across grafts
 .TP
 \fBhook\fR
 Show the hooks and remotes .graftconfig and .graftconfig.local define, and trust them
@@ -114,4 +114,4 @@ Run \fBgit graft\fR \fICOMMAND\fR \fB\-\-help\fR for a command's options and exa
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH VERSION
-v0.4.0
+v0.5.0

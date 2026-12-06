@@ -52,7 +52,7 @@ fn copy_ignore_file(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn install_path_ignored(checkout: &Path, directory: &str) -> Result<bool> {
+pub(crate) fn install_path_ignored(checkout: &Path, directory: &str) -> Result<bool> {
     use crate::registry::{check_unmounted_directory, is_reparse_point};
 
     validate_relative(directory)?;

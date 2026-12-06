@@ -46,6 +46,7 @@ pub enum Command {
     Exec(api::Exec),
     RegisterManager(api::RegisterManager),
     ListManagers,
+    SetupDependencies,
     UnregisterManager(api::ManagerName),
     ListHooks,
     /// Record the hooks the repository carries as trusted.
@@ -153,6 +154,8 @@ fn spawn(
     }
     crate::registry::validate_name(&args.name)?;
     let populated = args.orphan.is_none() && !args.no_checkout;
+    let full = populated && args.sparse.is_empty();
+    let share_dependencies = full && !args.no_deps;
     if let Some(patterns) = &args.include {
         include::validate(patterns)?;
         ensure!(
@@ -263,6 +266,29 @@ fn spawn(
         storage::validate_sparse(origin, &oid, &args.sparse)?;
         Some(oid)
     };
+    if full {
+        if args.no_deps {
+            let setting = git::raw(
+                &p.repo,
+                &[
+                    "config",
+                    "--bool",
+                    "--get",
+                    "graft.requireDependencySharing",
+                ],
+            )?;
+            ensure!(
+                setting.status.success() || setting.status.code() == Some(1),
+                "invalid graft.requireDependencySharing setting"
+            );
+            ensure!(
+                setting.stdout != b"true\n",
+                "project policy requires dependency sharing for full grafts"
+            );
+        } else {
+            crate::package_manager::on_add(p, &config)?;
+        }
+    }
     let source = source?;
     crate::trace::mark("preflight");
     let local = history == api::History::Local && cfg!(target_os = "macos");
@@ -310,7 +336,7 @@ fn spawn(
         branch: branch.as_deref(),
         sparse: &args.sparse,
         no_checkout: args.no_checkout,
-        no_deps: args.no_deps,
+        share_dependencies,
         include: include.as_ref(),
         locked: args.lock.then(|| args.reason.unwrap_or_default()),
     };
@@ -459,7 +485,7 @@ struct Creation<'a> {
     branch: Option<&'a str>,
     sparse: &'a [String],
     no_checkout: bool,
-    no_deps: bool,
+    share_dependencies: bool,
     /// What to copy from the invoking checkout besides the commit's files.
     include: Option<&'a include::Patterns>,
     /// The lock reason, when the graft is created locked.
@@ -504,7 +530,7 @@ fn create(
     };
     checkout["objects"] = objects;
     crate::trace::mark("checkout");
-    if c.base.is_some() && !c.no_checkout && c.sparse.is_empty() && !c.no_deps {
+    if c.share_dependencies {
         if let Some(deps) = layer::inherit_shared(&r.path, &p.state, &p.repo)? {
             checkout["dependencies"] = deps;
         }
@@ -1151,9 +1177,9 @@ pub(crate) fn run_found(
     }
     let (p, lock) = Project::open_at(paths, !matches!(&command, Command::Spawn(_)))?;
     let p = &p;
-    // Commands that only read, or change one graft's record or a turn, run
-    // beside builds. Adds share the build lock; every other command excludes
-    // builds.
+    // Commands that only read, prepare cache directories, or change one
+    // graft's record or a turn, run beside builds. Adds share the build lock;
+    // every other command excludes builds.
     let builds = match &command {
         Command::Doctor
         | Command::List
@@ -1214,9 +1240,9 @@ pub(crate) fn run_found(
                 );
                 let _workspace_lock = registry::workspace_lock(p, name)?;
                 registry::verify(p, &source)?;
-                return crate::package_manager::register(p, &source.path, a);
+                return crate::package_manager::register(p, &source.path, &a.dependency);
             }
-            (None, None) => return crate::package_manager::register(p, &p.repo, a),
+            (None, None) => return crate::package_manager::register(p, &p.repo, &a.dependency),
             _ => anyhow::bail!("--graft and --lease must be given together"),
         },
         Command::Status(a) => return report_status(p, &a.name),
@@ -1233,6 +1259,13 @@ pub(crate) fn run_found(
             let added = spawn(p, &origin, args, &lock, builds, hooks, pushing)?;
             cleanup::note(p, false);
             return Ok(added);
+        }
+        Command::SetupDependencies => {
+            ensure!(
+                location.is_none(),
+                "set up shared dependencies from the primary checkout"
+            );
+            return crate::package_manager::setup(p, &Config::read(&p.repo)?.dependencies);
         }
         Command::SeedLayer(a) => return engine::seed_layer(p, a),
         Command::Drop(a) => {
@@ -1339,7 +1372,9 @@ pub(crate) fn run_found(
         Command::Env(a) => {
             let r = registry::load(p, &a.name)?;
             registry::verify(p, &r)?;
-            return Ok(Runtime::new(&r.path, &p.state, r.port, &r.id)?.environment());
+            let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            runtime.dependency_settings(p)?;
+            return Ok(runtime.environment());
         }
         Command::Exec(a) => (&a.name, &a.lease),
         Command::AddDep(a) => (&a.name, &a.lease),
@@ -1371,8 +1406,8 @@ pub(crate) fn run_found(
         Command::Exec(a) => {
             ensure!(!a.argv.is_empty(), "program and arguments are required");
             let profile = crate::package_manager::execution(p, a.manager.as_deref(), &a.argv[0])?;
-            crate::cache::prepare_package_roots(p)?;
-            let runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            runtime.dependency_settings(p)?;
             runtime.prepare_private_directory()?;
             drop((lock, builds));
             let hold = exec_lock
@@ -1382,8 +1417,8 @@ pub(crate) fn run_found(
         }
         Command::AddDep(a) => {
             let attached = engine::check_dependency(&r.path, &r.storage["dependencies"], &a)?;
-            crate::cache::prepare_package_roots(p)?;
-            let runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            let mut runtime = Runtime::new(&r.path, &p.state, r.port, &r.id)?;
+            runtime.dependency_settings(p)?;
             runtime.prepare_private_directory()?;
             drop((lock, builds));
             runtime.install(&a.manager, &a.packages, a.offline, attached)

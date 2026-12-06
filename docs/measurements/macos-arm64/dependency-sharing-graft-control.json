@@ -1,0 +1,462 @@
+{
+  "agents": 10,
+  "rounds": 4,
+  "rss_sampling_seconds": 0.05,
+  "baseline": "graft-install",
+  "checkout_scheduling": "both arms create full grafts in parallel",
+  "platform": "macOS 26.5 / APFS",
+  "machine": "Apple M4 Max",
+  "logical_cpus": 16,
+  "ram_gib": 48.0,
+  "git": "git version 2.56.0",
+  "binary_sha256": "5f21376dcbb02c86bce0d629d904590e2b92440d6b3c229fc7e76c7a85f204a4",
+  "workloads": {
+    "python": {
+      "tools": {
+        "numpy": "2.4.5",
+        "python": "Python 3.14.2",
+        "wheel_sha256": "144fcc5a3a17679b2b82543b4a2d8dd29937230a7af13232b5f753872feb6361"
+      },
+      "preparation_seconds": 5.7556,
+      "samples": {
+        "graft-install": [
+          {
+            "wall_seconds": 2.1087,
+            "cpu_seconds": 11.1249,
+            "peak_rss_mib": 603.41,
+            "median_task_checkout_seconds": 0.556,
+            "median_task_install_seconds": 1.1573
+          },
+          {
+            "wall_seconds": 2.1165,
+            "cpu_seconds": 11.47,
+            "peak_rss_mib": 606.41,
+            "median_task_checkout_seconds": 0.6088,
+            "median_task_install_seconds": 1.1628
+          },
+          {
+            "wall_seconds": 1.9767,
+            "cpu_seconds": 10.713,
+            "peak_rss_mib": 611.41,
+            "median_task_checkout_seconds": 0.4599,
+            "median_task_install_seconds": 1.2001
+          },
+          {
+            "wall_seconds": 1.9163,
+            "cpu_seconds": 11.2443,
+            "peak_rss_mib": 608.33,
+            "median_task_checkout_seconds": 0.4824,
+            "median_task_install_seconds": 1.07
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 2.2846,
+            "cpu_seconds": 11.0483,
+            "peak_rss_mib": 177.47,
+            "median_task_checkout_seconds": 1.9473,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.2626,
+            "cpu_seconds": 11.424,
+            "peak_rss_mib": 188.06,
+            "median_task_checkout_seconds": 1.898,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.1559,
+            "cpu_seconds": 11.4975,
+            "peak_rss_mib": 177.91,
+            "median_task_checkout_seconds": 1.8444,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.137,
+            "cpu_seconds": 11.0552,
+            "peak_rss_mib": 200.14,
+            "median_task_checkout_seconds": 1.8382,
+            "median_task_install_seconds": 0.0
+          }
+        ]
+      },
+      "median": {
+        "graft-install": {
+          "wall_seconds": 2.0427,
+          "cpu_seconds": 11.1846,
+          "peak_rss_mib": 607.37,
+          "median_task_checkout_seconds": 0.5192,
+          "median_task_install_seconds": 1.16005
+        },
+        "graft": {
+          "wall_seconds": 2.20925,
+          "cpu_seconds": 11.2396,
+          "peak_rss_mib": 182.985,
+          "median_task_checkout_seconds": 1.8712,
+          "median_task_install_seconds": 0.0
+        }
+      }
+    },
+    "javascript": {
+      "tools": {
+        "react": "19.1.0",
+        "react-dom": "19.1.0",
+        "vite": "7.1.3",
+        "node": "v24.5.0",
+        "npm": "11.5.1",
+        "lock_sha256": "1afbf05cad973f006b98feeef1a34ee1a0d64b84ee360a72d1fb45ddbe30450a"
+      },
+      "preparation_seconds": 7.6532,
+      "samples": {
+        "graft-install": [
+          {
+            "wall_seconds": 3.4958,
+            "cpu_seconds": 20.1652,
+            "peak_rss_mib": 2494.23,
+            "median_task_checkout_seconds": 0.7474,
+            "median_task_install_seconds": 1.0427
+          },
+          {
+            "wall_seconds": 2.4323,
+            "cpu_seconds": 17.3305,
+            "peak_rss_mib": 1687.45,
+            "median_task_checkout_seconds": 0.4754,
+            "median_task_install_seconds": 0.9279
+          },
+          {
+            "wall_seconds": 2.9813,
+            "cpu_seconds": 17.6442,
+            "peak_rss_mib": 1659.77,
+            "median_task_checkout_seconds": 0.4608,
+            "median_task_install_seconds": 1.0421
+          },
+          {
+            "wall_seconds": 3.1089,
+            "cpu_seconds": 18.6353,
+            "peak_rss_mib": 2190.12,
+            "median_task_checkout_seconds": 0.5458,
+            "median_task_install_seconds": 1.0092
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 2.0619,
+            "cpu_seconds": 15.2713,
+            "peak_rss_mib": 2292.8,
+            "median_task_checkout_seconds": 0.942,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.0686,
+            "cpu_seconds": 14.9465,
+            "peak_rss_mib": 2071.34,
+            "median_task_checkout_seconds": 0.9581,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.3723,
+            "cpu_seconds": 14.9331,
+            "peak_rss_mib": 2026.88,
+            "median_task_checkout_seconds": 1.2505,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.5455,
+            "cpu_seconds": 15.4182,
+            "peak_rss_mib": 2165.23,
+            "median_task_checkout_seconds": 1.0752,
+            "median_task_install_seconds": 0.0
+          }
+        ]
+      },
+      "median": {
+        "graft-install": {
+          "wall_seconds": 3.0451,
+          "cpu_seconds": 18.13975,
+          "peak_rss_mib": 1938.7849999999999,
+          "median_task_checkout_seconds": 0.5105999999999999,
+          "median_task_install_seconds": 1.0256500000000002
+        },
+        "graft": {
+          "wall_seconds": 2.22045,
+          "cpu_seconds": 15.1089,
+          "peak_rss_mib": 2118.285,
+          "median_task_checkout_seconds": 1.0166499999999998,
+          "median_task_install_seconds": 0.0
+        }
+      }
+    },
+    "c": {
+      "tools": {
+        "sqlite": "3.51.3",
+        "compiler": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+        "flags": [
+          "-O2",
+          "-DSQLITE_THREADSAFE=0"
+        ]
+      },
+      "preparation_seconds": 13.0603,
+      "samples": {
+        "graft-install": [
+          {
+            "wall_seconds": 13.0334,
+            "cpu_seconds": 99.3674,
+            "peak_rss_mib": 3726.97,
+            "median_task_checkout_seconds": 0.427,
+            "median_task_install_seconds": 12.3749
+          },
+          {
+            "wall_seconds": 12.3406,
+            "cpu_seconds": 95.1293,
+            "peak_rss_mib": 3823.61,
+            "median_task_checkout_seconds": 0.4728,
+            "median_task_install_seconds": 11.6252
+          },
+          {
+            "wall_seconds": 14.663,
+            "cpu_seconds": 98.7546,
+            "peak_rss_mib": 3813.5,
+            "median_task_checkout_seconds": 0.6413,
+            "median_task_install_seconds": 13.4887
+          },
+          {
+            "wall_seconds": 13.5651,
+            "cpu_seconds": 99.9241,
+            "peak_rss_mib": 3954.84,
+            "median_task_checkout_seconds": 0.6661,
+            "median_task_install_seconds": 12.5165
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 1.0387,
+            "cpu_seconds": 4.6478,
+            "peak_rss_mib": 97.67,
+            "median_task_checkout_seconds": 0.8643,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 0.8304,
+            "cpu_seconds": 4.7994,
+            "peak_rss_mib": 150.06,
+            "median_task_checkout_seconds": 0.6798,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 0.9463,
+            "cpu_seconds": 4.8276,
+            "peak_rss_mib": 131.25,
+            "median_task_checkout_seconds": 0.7231,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 1.0916,
+            "cpu_seconds": 4.7971,
+            "peak_rss_mib": 140.31,
+            "median_task_checkout_seconds": 0.8453,
+            "median_task_install_seconds": 0.0
+          }
+        ]
+      },
+      "median": {
+        "graft-install": {
+          "wall_seconds": 13.29925,
+          "cpu_seconds": 99.061,
+          "peak_rss_mib": 3818.5550000000003,
+          "median_task_checkout_seconds": 0.55705,
+          "median_task_install_seconds": 12.4457
+        },
+        "graft": {
+          "wall_seconds": 0.9924999999999999,
+          "cpu_seconds": 4.79825,
+          "peak_rss_mib": 135.78,
+          "median_task_checkout_seconds": 0.7842,
+          "median_task_install_seconds": 0.0
+        }
+      }
+    },
+    "csharp": {
+      "tools": {
+        "Newtonsoft.Json": "13.0.4",
+        "dotnet": "10.0.402"
+      },
+      "preparation_seconds": 1.6686,
+      "samples": {
+        "graft-install": [
+          {
+            "wall_seconds": 2.6874,
+            "cpu_seconds": 20.9306,
+            "peak_rss_mib": 3431.75,
+            "median_task_checkout_seconds": 0.4061,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.8043,
+            "cpu_seconds": 20.8627,
+            "peak_rss_mib": 3268.28,
+            "median_task_checkout_seconds": 0.4558,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.7489,
+            "cpu_seconds": 20.87,
+            "peak_rss_mib": 3379.03,
+            "median_task_checkout_seconds": 0.442,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.868,
+            "cpu_seconds": 21.0758,
+            "peak_rss_mib": 3312.86,
+            "median_task_checkout_seconds": 0.4873,
+            "median_task_install_seconds": 0.0
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 2.7717,
+            "cpu_seconds": 20.3882,
+            "peak_rss_mib": 3287.53,
+            "median_task_checkout_seconds": 0.3502,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.8424,
+            "cpu_seconds": 20.864,
+            "peak_rss_mib": 3361.97,
+            "median_task_checkout_seconds": 0.3966,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.4895,
+            "cpu_seconds": 20.2565,
+            "peak_rss_mib": 3405.25,
+            "median_task_checkout_seconds": 0.3689,
+            "median_task_install_seconds": 0.0
+          },
+          {
+            "wall_seconds": 2.7737,
+            "cpu_seconds": 20.8752,
+            "peak_rss_mib": 3324.61,
+            "median_task_checkout_seconds": 0.4308,
+            "median_task_install_seconds": 0.0
+          }
+        ]
+      },
+      "median": {
+        "graft-install": {
+          "wall_seconds": 2.7766,
+          "cpu_seconds": 20.9003,
+          "peak_rss_mib": 3345.945,
+          "median_task_checkout_seconds": 0.44889999999999997,
+          "median_task_install_seconds": 0.0
+        },
+        "graft": {
+          "wall_seconds": 2.7727,
+          "cpu_seconds": 20.6261,
+          "peak_rss_mib": 3343.29,
+          "median_task_checkout_seconds": 0.38275000000000003,
+          "median_task_install_seconds": 0.0
+        }
+      }
+    },
+    "rust": {
+      "tools": {
+        "serde_json": "1.0.154",
+        "clap": "4.6.10",
+        "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+        "sccache": "sccache 0.18.0",
+        "lock_sha256": "4953e5e8a541be15487e1753f6797937de4914f41f7e58907fe718d7744b34b7"
+      },
+      "preparation_seconds": 12.6929,
+      "samples": {
+        "graft-install": [
+          {
+            "wall_seconds": 6.9762,
+            "cpu_seconds": 54.0276,
+            "peak_rss_mib": 2645.89,
+            "median_task_checkout_seconds": 0.4168,
+            "median_task_install_seconds": 0.0,
+            "compiler_cache_hits": 140
+          },
+          {
+            "wall_seconds": 7.5636,
+            "cpu_seconds": 54.3251,
+            "peak_rss_mib": 2674.05,
+            "median_task_checkout_seconds": 0.5354,
+            "median_task_install_seconds": 0.0,
+            "compiler_cache_hits": 140
+          },
+          {
+            "wall_seconds": 7.5884,
+            "cpu_seconds": 54.1965,
+            "peak_rss_mib": 2704.83,
+            "median_task_checkout_seconds": 0.5702,
+            "median_task_install_seconds": 0.0,
+            "compiler_cache_hits": 140
+          },
+          {
+            "wall_seconds": 6.8897,
+            "cpu_seconds": 54.5534,
+            "peak_rss_mib": 2759.66,
+            "median_task_checkout_seconds": 0.4764,
+            "median_task_install_seconds": 0.0,
+            "compiler_cache_hits": 140
+          }
+        ],
+        "graft": [
+          {
+            "wall_seconds": 7.2564,
+            "cpu_seconds": 53.7387,
+            "peak_rss_mib": 2849.27,
+            "median_task_checkout_seconds": 0.4305,
+            "median_task_install_seconds": 0.0,
+            "compiler_cache_hits": 140
+          },
+          {
+            "wall_seconds": 7.2588,
+            "cpu_seconds": 54.1015,
+            "peak_rss_mib": 2740.02,
+            "median_task_checkout_seconds": 0.4233,
+            "median_task_install_seconds": 0.0,
+            "compiler_cache_hits": 140
+          },
+          {
+            "wall_seconds": 7.848,
+            "cpu_seconds": 54.8823,
+            "peak_rss_mib": 2754.81,
+            "median_task_checkout_seconds": 0.5154,
+            "median_task_install_seconds": 0.0,
+            "compiler_cache_hits": 140
+          },
+          {
+            "wall_seconds": 7.3842,
+            "cpu_seconds": 53.8132,
+            "peak_rss_mib": 2741.25,
+            "median_task_checkout_seconds": 0.5375,
+            "median_task_install_seconds": 0.0,
+            "compiler_cache_hits": 140
+          }
+        ]
+      },
+      "median": {
+        "graft-install": {
+          "wall_seconds": 7.2699,
+          "cpu_seconds": 54.2608,
+          "peak_rss_mib": 2689.44,
+          "median_task_checkout_seconds": 0.5059,
+          "median_task_install_seconds": 0.0,
+          "compiler_cache_hits": 140.0
+        },
+        "graft": {
+          "wall_seconds": 7.3215,
+          "cpu_seconds": 53.957350000000005,
+          "peak_rss_mib": 2748.0299999999997,
+          "median_task_checkout_seconds": 0.47295,
+          "median_task_install_seconds": 0.0,
+          "compiler_cache_hits": 140.0
+        }
+      }
+    }
+  }
+}
