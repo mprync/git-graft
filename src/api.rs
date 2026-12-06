@@ -132,7 +132,7 @@ pub struct Name {
 pub struct StatusArgs {
     /// Name of the graft.
     pub name: String,
-    /// Show the graft's runtime and cache paths instead of its status.
+    /// Prepare the graft's shared cache directories and show its runtime and cache paths instead of its status.
     #[arg(long)]
     pub env: bool,
 }

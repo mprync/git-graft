@@ -6,11 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+**Upgrade from 0.4.0:** once dependency settings are activated, by `git graft deps setup` or a `dependencies` list in `.graftconfig.local`, 0.4.0 can no longer read the project's package manager registrations. Don't downgrade afterwards.
+
 ### Added
 
 - Full grafts reuse dependency caches by default. Configure additional caches and installed dependency directories in project settings.
-- Activate changes to checked-in dependency settings with `git graft deps setup`.
+- Activate changes to checked-in dependency settings with `git graft deps setup`. Until then a full `add` is refused, and `add --no-deps` creates a graft without shared dependencies.
 - Require dependency sharing for full grafts with `graft.requireDependencySharing`.
+
+### Changed
+
+- `git graft status NAME --env` prepares the project's shared cache directories and lists the cache variables managed commands receive.
 
 ## [0.4.0] - 2026-12-03
 

@@ -19,6 +19,9 @@ pub(crate) struct Runtime {
     private: PathBuf,
     port: u16,
     configured_cache_env: BTreeMap<String, PathBuf>,
+    /// The project's registrations could not be read, so the variables they
+    /// configure are missing from this environment.
+    registry_unreadable: bool,
 }
 
 impl Runtime {
@@ -31,6 +34,7 @@ impl Runtime {
             cache: state.join("cache"),
             port,
             configured_cache_env: BTreeMap::new(),
+            registry_unreadable: false,
         })
     }
 
@@ -38,8 +42,19 @@ impl Runtime {
     /// the project's dependency settings and machine defaults declare.
     pub(crate) fn dependency_settings(&mut self, project: &crate::registry::Project) -> Result<()> {
         crate::cache::prepare_package_roots(project)?;
-        self.configured_cache_env = crate::package_manager::environment(project)?;
+        let (variables, readable) = crate::package_manager::environment(project)?;
+        self.configured_cache_env = variables;
+        self.registry_unreadable = !readable;
         Ok(())
+    }
+
+    /// Say in a result that the project's registrations were left out.
+    fn note_registry(&self, mut result: Value, selection_invalid: bool) -> Value {
+        if self.registry_unreadable || selection_invalid {
+            result["registered_manager"] =
+                json!({"status": "unavailable", "reason": "invalid_registration"});
+        }
+        result
     }
 
     /// Respect an explicitly configured wrapper. sccache's cache is shared,
@@ -135,7 +150,7 @@ impl Runtime {
 
     fn run_manager(&self, mut command: Command, program: &str) -> Result<Value> {
         self.configure_manager(&mut command)?;
-        Self::capture_command(command, program)
+        Ok(self.note_registry(Self::capture_command(command, program)?, false))
     }
 
     /// Run `command` to its end with no input, and report its exit status
@@ -457,12 +472,13 @@ impl Runtime {
     }
 
     pub(crate) fn environment(&self) -> Value {
-        json!({"path": self.workspace, "port": self.port,
+        let environment = json!({"path": self.workspace, "port": self.port,
             "cache_dir": self.cache, "runtime_dir": self.private,
             "dependency_cache_env": self.cache_environment(Self::use_sccache()),
             "node_modules": self.workspace.join("node_modules"),
             "cargo_target_dir": self.private.join("cargo-target"),
-            "python_environment": self.private.join("venv")})
+            "python_environment": self.private.join("venv")});
+        self.note_registry(environment, false)
     }
 
     /// Run a program in the graft. The child inherits `hold`, the graft's
@@ -481,12 +497,11 @@ impl Runtime {
         selection.configure(&mut command)?;
         command.args(args);
         inherit(&mut command, hold)?;
-        let mut result = Self::capture_command(command, program)?;
-        if matches!(selection, ManagerSelection::InvalidRegistry) {
-            result["registered_manager"] =
-                json!({"status": "unavailable", "reason": "invalid_registration"});
-        }
-        Ok(result)
+        let result = Self::capture_command(command, program)?;
+        Ok(self.note_registry(
+            result,
+            matches!(selection, ManagerSelection::InvalidRegistry),
+        ))
     }
 
     #[cfg(test)]

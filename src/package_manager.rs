@@ -352,18 +352,56 @@ fn prepare(
     Ok(result)
 }
 
+/// A package store can serve concurrent writers. A mutable installed tree the
+/// plan manages has exactly one owner per destination in a graft. Manual
+/// registrations may still share a directory with each other, where the first
+/// to attach occupies it. Compare without case on every platform, as
+/// `validate` does: a checked-in plan must mean the same on a filesystem that
+/// folds case.
+fn check_plan_directories(state: &Managers) -> Result<()> {
+    let installs = |name: &String| state.managers[name].install.as_ref();
+    for (name, spec) in state
+        .configured
+        .iter()
+        .filter_map(|name| Some((name, installs(name)?)))
+    {
+        let path = spec.directory.to_lowercase();
+        for (other, registered) in &state.managers {
+            let Some(install) = registered.install.as_ref().filter(|_| other != name) else {
+                continue;
+            };
+            let taken = install.directory.to_lowercase();
+            ensure!(
+                !Path::new(&path).starts_with(&taken) && !Path::new(&taken).starts_with(&path),
+                "overlapping install directory: {} of {name} and {} of {other}",
+                spec.directory,
+                install.directory
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn register(project: &Project, checkout: &Path, args: &Dependency) -> Result<Value> {
     let (name, entry) = registration(args)?;
     let (mut state, previous) = Managers::read(project)?;
-    state.configured.remove(&name);
-    let result = prepare(project, checkout, &name, &entry, false)?;
-    state.managers.insert(name, entry);
+    // A name has one owner. Taking a configured name over by hand would leave
+    // the activated plan unmatched and refuse every later full add.
+    ensure!(
+        !state.configured.contains(&name),
+        "{name} is managed by the project's dependency settings; change it under dependencies in .graftconfig and run git graft deps setup"
+    );
+    state.managers.insert(name.clone(), entry);
+    check_plan_directories(&state)?;
+    let result = prepare(project, checkout, &name, &state.managers[&name], false)?;
     Managers::publish(project, previous, &state.encode()?)?;
     Ok(result)
 }
 
 /// Expose the reviewed cache variables to wrapper scripts and their children.
-pub(crate) fn environment(project: &Project) -> Result<BTreeMap<String, PathBuf>> {
+/// A registry that cannot be read leaves the project's configured variables
+/// out, as a managed command still runs then. The flag reports that.
+pub(crate) fn environment(project: &Project) -> Result<(BTreeMap<String, PathBuf>, bool)> {
     let mut routes = BTreeMap::new();
     let vars = crate::git::raw(
         &project.repo,
@@ -386,20 +424,22 @@ pub(crate) fn environment(project: &Project) -> Result<BTreeMap<String, PathBuf>
             (var.to_owned(), format!("env:{}", var.to_ascii_uppercase())),
         );
     }
-    if let Ok((state, _)) = Managers::read(project) {
-        for name in state.configured {
-            if let Some(var) = &state.managers[&name].cache_env {
-                routes.insert(var.to_ascii_uppercase(), (var.clone(), name));
+    let registry = Managers::read(project);
+    if let Ok((state, _)) = &registry {
+        for name in &state.configured {
+            if let Some(var) = &state.managers[name].cache_env {
+                routes.insert(var.to_ascii_uppercase(), (var.clone(), name.clone()));
             }
         }
     }
-    routes
+    let variables = routes
         .into_values()
         .map(|(var, name)| {
             let path = cache::prepare_registered_cache(project, &name)?;
             Ok((var, dunce::simplified(&path).to_owned()))
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((variables, registry.is_ok()))
 }
 
 fn dependency_plan(deps: &[Dependency]) -> Result<BTreeMap<String, Registration>> {
@@ -440,15 +480,16 @@ pub(crate) fn on_add(project: &Project, config: &crate::config::Config) -> Resul
     }
     ensure!(
         crate::workspace::hook::trust::owner_dependency_plan(config)?,
-        "the primary checkout's dependency policy needs activation; the repository owner can run git graft deps setup once"
+        "the primary checkout's dependency policy needs activation; the repository owner can run git graft deps setup once, or add with --no-deps to leave shared dependencies out"
     );
     project.prepare_cache_root()?;
     apply_plan(project, state, previous, wanted)?;
     Ok(())
 }
 
-/// Apply the whole reviewed plan at once. Ordinary adds only use the stored
-/// registrations, even if a branch later changes .graftconfig.
+/// Apply the whole reviewed plan at once. An ordinary add never applies a
+/// tracked plan: it uses the stored registrations while they match the primary
+/// checkout's .graftconfig, and is refused once a branch or an edit changes it.
 pub(crate) fn setup(project: &Project, deps: &[Dependency]) -> Result<Value> {
     let (state, previous) = Managers::read(project)?;
     apply_plan(project, state, previous, dependency_plan(deps)?)
@@ -473,25 +514,7 @@ fn apply_plan(
         state.configured.insert(name.clone());
         state.managers.insert(name, entry);
     }
-    // A package store can serve concurrent writers. Mutable installed trees
-    // have exactly one owner per destination in a graft.
-    let mut dirs: Vec<String> = Vec::new();
-    for spec in state
-        .managers
-        .values()
-        .filter_map(|entry| entry.install.as_ref())
-    {
-        let path = spec.directory.to_lowercase();
-        ensure!(
-            !dirs
-                .iter()
-                .any(|other| Path::new(&path).starts_with(other)
-                    || Path::new(other).starts_with(&path)),
-            "overlapping install directory {}",
-            spec.directory
-        );
-        dirs.push(path);
-    }
+    check_plan_directories(&state)?;
     let bytes = state.encode()?;
     for name in &state.configured {
         results.push(prepare(

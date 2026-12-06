@@ -1177,9 +1177,9 @@ pub(crate) fn run_found(
     }
     let (p, lock) = Project::open_at(paths, !matches!(&command, Command::Spawn(_)))?;
     let p = &p;
-    // Commands that only read, or change one graft's record or a turn, run
-    // beside builds. Adds share the build lock; every other command excludes
-    // builds.
+    // Commands that only read, prepare cache directories, or change one
+    // graft's record or a turn, run beside builds. Adds share the build lock;
+    // every other command excludes builds.
     let builds = match &command {
         Command::Doctor
         | Command::List

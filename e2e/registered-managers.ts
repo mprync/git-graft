@@ -138,6 +138,13 @@ export const cases: Scenario[] = [{
       const result = await call(client,'graft_exec',{name:graft.name,lease:graft.lease,argv:[process.execPath,'-e',script]});
       assert.deepEqual(JSON.parse(String(result.stdout)),[vars.FRONTEND_CACHE,vars.PYTHON_TEST_CACHE,'once']);
     });
+    // A configured tool belongs to the plan, and an install directory has one owner.
+    const listed = ctx.cli(['deps','manager','list']);
+    assert(JSON.stringify(ctx.fail(['deps','manager','add','frontend','--cache-env','OTHER_CACHE'])).includes('managed by'));
+    assert(JSON.stringify(ctx.fail(['deps','manager','add','nested','--install-dir','Node_Modules/nested',
+      '--input','packages.lock','--key','nested-1'])).includes('overlapping install directory'));
+    assert.deepEqual(ctx.cli(['deps','manager','list']),listed);
+    assert.deepEqual(env(ctx.spawn('polyglot-after-refusals')),vars);
     // Editing configuration alone cannot reroute subsequent commands.
     writeFileSync(config,JSON.stringify({dependencies:[tools[0],tools[0]]}));
     ctx.fail(['deps','setup']);
@@ -377,6 +384,8 @@ export const cases: Scenario[] = [{
       const warning = objectResult(exec.registered_manager);
       assert.equal(warning.status, 'unavailable');
       assert.equal(warning.reason, 'invalid_registration');
+      const environment = ctx.cli(['status', `foreign-registration-${index}`, '--env']);
+      assert.deepEqual(environment.registered_manager, exec.registered_manager);
       ctx.fail(['exec', `foreign-registration-${index}`, '--lease', ws.lease,
         '--manager', 'foreign-fixture', '--', ...argv]);
       assert.equal(readFileSync(registry, 'utf8'), data);
