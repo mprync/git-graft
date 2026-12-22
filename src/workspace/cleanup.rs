@@ -361,6 +361,10 @@ fn prune_all(
         None => registry::prune_with(
             p,
             a.apply,
+            // Only the owner's own prune archives idle grafts.
+            a.archive_idle
+                .filter(|_| !background)
+                .map(|days| days.saturating_mul(86_400)),
             &mut Host {
                 p,
                 hooks: &mut hooks,
@@ -401,6 +405,10 @@ fn prune_all(
     drop(hooks);
     lock.unlock().context("release the project lock")?;
     links::point_back(&p.repo, gone.iter());
+    // Adds may read the pack cache meanwhile: a generation is only a seed,
+    // so the trim needs neither lock and holds up no add while it verifies.
+    pruned["pack_cache"] = engine::gc::trim_pack_cache(p, a.apply)
+        .unwrap_or_else(|error| json!({"trimmed": false, "error": api::error_json(&error)}));
     // What was deleted or expired was only set aside under the lock; the
     // trees are deleted now, without it.
     if a.apply {
@@ -430,6 +438,7 @@ mod tests {
             apply: true,
             purge_cache: false,
             purge_archives: None,
+            archive_idle: None,
             background: true,
             skip_hooks: false,
         }
@@ -583,5 +592,278 @@ mod tests {
             log
         );
         Ok(())
+    }
+
+    /// `prune --archive-idle` and the pack cache trim, through the commands
+    /// the command line runs.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    mod owner {
+        use super::*;
+        use crate::workspace::{Command, run as command};
+        use anyhow::Context;
+        use std::time::{Duration, SystemTime};
+
+        const DAY: u64 = 86_400;
+
+        fn primary(temp: &Path) -> Result<PathBuf> {
+            let repo = dunce::canonicalize(temp)?.join("primary");
+            fs::create_dir(&repo)?;
+            crate::git::bytes(&repo, &["init", "-q", "--template=", "-b", "main"])?;
+            configure(&repo)?;
+            commit(&repo, "base")?;
+            Ok(repo)
+        }
+
+        fn configure(repo: &Path) -> Result<()> {
+            for (key, value) in [
+                ("user.name", "Owner Fixture"),
+                ("user.email", "owner@example.invalid"),
+                ("commit.gpgsign", "false"),
+                ("core.hooksPath", "disabled-hooks"),
+            ] {
+                crate::git::bytes(repo, &["config", key, value])?;
+            }
+            Ok(())
+        }
+
+        /// Commit a change to `file` in `repo`, and return the commit.
+        fn commit(repo: &Path, file: &str) -> Result<String> {
+            fs::write(repo.join(file), format!("{file}\n"))?;
+            crate::git::bytes(repo, &["add", "-A"])?;
+            crate::git::bytes(repo, &["commit", "-qm", file])?;
+            crate::git::oid(repo, "HEAD")
+        }
+
+        /// Add the graft `name` from `request`, and return its path and lease.
+        fn add(repo: &Path, request: Value) -> Result<(PathBuf, String)> {
+            let added = command(repo, Command::Spawn(serde_json::from_value(request)?))?;
+            let path = dunce::canonicalize(added["path"].as_str().context("path")?)?;
+            Ok((path, added["lease"].as_str().context("lease")?.to_owned()))
+        }
+
+        fn prune(repo: &Path, apply: bool, archive_idle: Option<u64>) -> Result<Value> {
+            command(
+                repo,
+                Command::Gc(api::Gc {
+                    apply,
+                    purge_cache: false,
+                    purge_archives: None,
+                    archive_idle,
+                    background: false,
+                    skip_hooks: false,
+                }),
+            )
+        }
+
+        fn expire(repo: &Path, name: &str) -> Result<()> {
+            let (p, _lock) = Project::open_at(Project::paths(repo)?, false)?;
+            registry::expire(&p, name)
+        }
+
+        /// Set the modification time of `path` and everything under it to
+        /// `ago` seconds before now.
+        fn age(path: &Path, ago: u64) -> Result<()> {
+            let when = SystemTime::now() - Duration::from_secs(ago);
+            let metadata = fs::symlink_metadata(path)?;
+            if metadata.is_dir() {
+                for entry in fs::read_dir(path)? {
+                    age(&entry?.path(), ago)?;
+                }
+            }
+            if !metadata.is_symlink() {
+                File::open(path)?.set_modified(when)?;
+            }
+            Ok(())
+        }
+
+        fn entry<'a>(reply: &'a Value, name: &str) -> &'a Value {
+            reply["retained"]
+                .as_array()
+                .and_then(|all| all.iter().find(|entry| entry["name"] == name))
+                .unwrap_or(&Value::Null)
+        }
+
+        #[test]
+        fn archive_idle_archives_only_grafts_nobody_uses_and_restore_brings_back_their_work()
+        -> Result<()> {
+            let temp = tempfile::tempdir()?;
+            let repo = primary(temp.path())?;
+            let mut grafts = Vec::new();
+            for name in ["idle", "busy", "fresh"] {
+                let (path, lease) = add(&repo, json!({"name": name}))?;
+                configure(&path)?;
+                let work = commit(&path, &format!("{name}.txt"))?;
+                fs::write(path.join("notes.txt"), "uncommitted\n")?;
+                expire(&repo, name)?;
+                grafts.push((path, lease, work));
+            }
+            let [(idle, _, work), (busy, _, _), (fresh, _, _)] = &grafts[..] else {
+                unreachable!()
+            };
+            // An ordinary prune keeps every graft that holds work.
+            let kept = prune(&repo, true, None)?;
+            for name in ["idle", "busy", "fresh"] {
+                assert_eq!(entry(&kept, name)["reason"], "dirty", "{kept}");
+            }
+            age(idle, 3 * DAY)?;
+            age(busy, 3 * DAY)?;
+            let mut sleeper = std::process::Command::new("sleep")
+                .arg("60")
+                .current_dir(busy)
+                .spawn()?;
+            let outcome = (|| -> Result<(Value, Value)> {
+                let preview = prune(&repo, false, Some(1))?;
+                let applied = prune(&repo, true, Some(1))?;
+                Ok((preview, applied))
+            })();
+            sleeper.kill()?;
+            sleeper.wait()?;
+            let (preview, applied) = outcome?;
+
+            assert_eq!(
+                entry(&preview, "idle")["reason"],
+                "archive_eligible",
+                "{preview}"
+            );
+            assert_eq!(
+                entry(&preview, "busy")["not_archived"],
+                "in_use",
+                "{preview}"
+            );
+            assert_eq!(
+                entry(&preview, "fresh")["not_archived"],
+                "recently_active",
+                "{preview}"
+            );
+            assert!(
+                entry(&preview, "idle").get("recovery_lease").is_none(),
+                "{preview}"
+            );
+
+            let archived = entry(&applied, "idle");
+            assert_eq!(archived["reason"], "archived", "{applied}");
+            let recovery = archived["recovery_lease"]
+                .as_str()
+                .context("recovery lease")?;
+            assert!(!idle.exists());
+            for (path, name) in [(busy, "busy"), (fresh, "fresh")] {
+                assert_eq!(entry(&applied, name)["reason"], "dirty", "{applied}");
+                assert!(entry(&applied, name).get("recovery_lease").is_none());
+                assert!(path.join("notes.txt").exists());
+            }
+
+            command(
+                &repo,
+                Command::Restore(api::Owned {
+                    name: "idle".into(),
+                    lease: recovery.into(),
+                }),
+            )?;
+            assert_eq!(crate::git::oid(idle, "HEAD")?, *work);
+            assert_eq!(fs::read_to_string(idle.join("notes.txt"))?, "uncommitted\n");
+            Ok(())
+        }
+
+        #[test]
+        fn the_background_cleanup_never_archives_idle_grafts() -> Result<()> {
+            let temp = tempfile::tempdir()?;
+            let repo = primary(temp.path())?;
+            let (path, _) = add(&repo, json!({"name": "idle"}))?;
+            configure(&path)?;
+            commit(&path, "work.txt")?;
+            expire(&repo, "idle")?;
+            age(&path, 3 * DAY)?;
+            let log = super::super::background(
+                Project::paths(&repo)?,
+                &api::Gc {
+                    archive_idle: Some(1),
+                    ..background()
+                },
+                hook::Policy::Run,
+            )?;
+            assert_eq!(log["result"]["retained"][0]["reason"], "changed", "{log}");
+            assert!(log["result"]["retained"][0].get("not_archived").is_none());
+            assert!(path.join(".git").exists());
+            Ok(())
+        }
+
+        #[test]
+        fn prune_trims_pack_cache_generations_no_live_graft_or_recent_add_uses() -> Result<()> {
+            let temp = tempfile::tempdir()?;
+            let repo = primary(temp.path())?;
+            let mut bases = vec![crate::git::oid(&repo, "HEAD")?];
+            for step in 1..=10 {
+                bases.push(commit(&repo, &format!("step-{step}.txt"))?);
+            }
+            for (index, base) in bases.iter().enumerate() {
+                let name = format!("at-{index}");
+                add(
+                    &repo,
+                    json!({"name": name, "base": base, "history": "isolated"}),
+                )?;
+            }
+            let (p, lock) = Project::open_at(Project::paths(&repo)?, false)?;
+            drop(lock);
+            // Without copy-on-write clones, as on some Linux filesystems,
+            // there is no pack cache. APFS always has them.
+            let Some(root) = crate::workspace::history_cache_root(&p.state)? else {
+                if cfg!(target_os = "macos") {
+                    panic!("no pack cache");
+                }
+                return Ok(());
+            };
+            let generation = |base: &str| root.join(format!("sha1-{base}"));
+            assert!(bases.iter().all(|base| generation(base).exists()));
+            // Only the graft at the oldest commit stays live.
+            for index in 1..bases.len() {
+                expire(&repo, &format!("at-{index}"))?;
+            }
+            prune(&repo, true, None)?;
+            // Generations 1 to 9 were read i minutes ago, within the hour,
+            // so even the ninth, past the eight kept, stays. 0 and 10 were
+            // last used days ago: 0 stays for its live graft, 10 goes.
+            let used = |index: usize| match index {
+                0 | 10 => 3 * DAY + index as u64,
+                _ => 60 * index as u64,
+            };
+            for (index, base) in bases.iter().enumerate() {
+                File::open(generation(base))?
+                    .set_modified(SystemTime::now() - Duration::from_secs(used(index)))?;
+            }
+            let trimmed = [generation(&bases[10])];
+
+            let preview = prune(&repo, false, None)?;
+            assert_eq!(
+                preview["pack_cache"]["candidates"],
+                json!(trimmed),
+                "{preview}"
+            );
+            assert!(generation(&bases[10]).exists());
+
+            let applied = prune(&repo, true, None)?;
+            assert_eq!(
+                applied["pack_cache"]["removed"],
+                json!(trimmed),
+                "{applied}"
+            );
+            assert_eq!(applied["pack_cache"]["kept"], 10, "{applied}");
+            for (index, base) in bases.iter().enumerate() {
+                assert_eq!(generation(base).exists(), index != 10, "generation {index}");
+            }
+            // An add at the trimmed commit builds its packs again and
+            // republishes the generation.
+            let again = json!({"name": "again", "base": bases[10], "history": "isolated"});
+            let (path, _) = add(&repo, again)?;
+            crate::git::bytes(&path, &["fsck", "--no-progress"])?;
+            assert!(generation(&bases[10]).exists());
+            // Reading a generation marks it used.
+            let before = crate::workspace::history_cache_last_used(&generation(&bases[5]))?;
+            add(
+                &repo,
+                json!({"name": "reuse", "base": bases[5], "history": "isolated"}),
+            )?;
+            assert!(crate::workspace::history_cache_last_used(&generation(&bases[5]))? > before);
+            Ok(())
+        }
     }
 }

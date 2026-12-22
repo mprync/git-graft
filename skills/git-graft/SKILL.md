@@ -57,7 +57,7 @@ Graft never deletes or overwrites work to finish a command. These results mean i
 - `unmerged_work`: removing without `discard` found unmerged commits, branches, tags or a stash (`details.found`). Merge the graft, or ask the user before removing it with `discard`.
 - `"removed": false` on a merge receipt: the graft gained commits (`graft_head`) after `graft_tip` merged. It stays active with the same lease; merge it again.
 - `unmerged_commits: true` on a remove receipt: the graft held commits made after an earlier merge (`head`). Keep the `recovery_lease` and tell the user.
-- `graft_archived`: your lease belongs to a retired graft (`details.archived_by`; `details.files` says `archived` or `deleted`). Restore it with `graft_restore` and use the new lease. If the message says it was already restored, use the lease that restore returned. If `details.name_in_use`, ask the user first.
+- `graft_archived`: your lease belongs to a retired graft, possibly archived by the user while your session was away (`details.archived_by`; `details.files` says `archived` or `deleted`). Restore it with `graft_restore` and use the new lease. If the message says it was already restored, use the lease that restore returned. If `details.name_in_use`, ask the user first.
 - `restore_unavailable`: a deleted graft's commit is gone from the primary. Tell the user; nothing changed.
 - `already_restored`: the graft this lease rebuilt has since been merged, removed or restored. Use that graft's newer lease.
 - `record_damaged` or a `damaged_records` list: a record file is unreadable. Other grafts still work. Ask the user to repair it; do not touch the file.
@@ -77,5 +77,6 @@ Graft never deletes or overwrites work to finish a command. These results mean i
 - `hook_failed`: a `pre-archive` hook from the project's configuration failed, so `graft_merge` or `graft_remove` did not retire the graft (`details.hooks` has its output). Graft changed nothing. Report the output to the user; retry only once the cause is fixed, since the hook runs again.
 - `git_busy` or `workspace_busy`: another Git or Graft command, or a background job started with `graft_exec`, is running. Wait or stop your own background job, then retry.
 - `retained_path` and `kept` (CLI `deps layer remove` and `gc --purge-cache`): layers were kept, not deleted. Leave them for the user.
+- Grafts left behind: `git graft prune --archive-idle DAYS --apply` archives other sessions' idle grafts. It is the user's to run, in a terminal; do not run it yourself, even when the disk is full. Tell the user instead.
 
 [Full table of codes and fields](../../docs/operations.md#safety-error-codes-and-receipt-fields)

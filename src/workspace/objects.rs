@@ -20,7 +20,8 @@ mod config_batch;
 mod history;
 pub(super) use history::tip::{CheckoutDiscovery, needs_tip_proof};
 pub(crate) use history::{
-    HISTORY_CACHE_DIR, HISTORY_CACHE_MARKER, history_cache_root, verify_history_cache_generation,
+    HISTORY_CACHE_DIR, HISTORY_CACHE_MARKER, history_cache_base, history_cache_last_used,
+    history_cache_root, verify_history_cache_generation,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod local;

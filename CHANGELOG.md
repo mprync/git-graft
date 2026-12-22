@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Archive grafts whose agent session ended without merging them with `git graft prune --archive-idle DAYS --apply`. Only grafts nobody has touched for DAYS and no process works in are archived, and `restore` brings each back.
+
+### Fixed
+
+- The cache of Git packs that speeds up `add` no longer grows without bound: `prune` and the hourly cleanup keep the generations live grafts and recent adds use, and delete the rest.
+
 ## [0.5.0] - 2026-12-06
 
 **Upgrade from 0.4.0:** once dependency settings are activated, by `git graft deps setup` or a `dependencies` list in `.graftconfig.local`, 0.4.0 can no longer read the project's package manager registrations. Don't downgrade afterwards.

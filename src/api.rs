@@ -521,6 +521,13 @@ pub struct Gc {
     /// recovery_days. Their archives and recovery records are deleted.
     #[arg(long, value_name = "DAYS")]
     pub purge_archives: Option<u64>,
+    /// Also archive expired grafts kept for their work once idle at least this many days: no
+    /// command with their lease, Git change or change to a file holding their work, and no
+    /// process working in them. For the repository's owner, to retire grafts whose session
+    /// ended without merging or removing them. The reply gives each archived graft's
+    /// recovery_lease for restore. Not offered over MCP.
+    #[arg(long, value_name = "DAYS", value_parser = clap::value_parser!(u64).range(1..))]
+    pub archive_idle: Option<u64>,
     /// Run as the cleanup Graft starts on its own after add, merge and
     /// remove: at most one at a time, a full prune at most hourly.
     #[arg(long, hide = true)]

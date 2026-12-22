@@ -6,8 +6,8 @@ use crate::{
     registry::{CACHE_OWNER, Project, check_owned_tree, exists},
     storage,
     workspace::{
-        HISTORY_CACHE_DIR, HISTORY_CACHE_MARKER, history_cache_root,
-        verify_history_cache_generation,
+        HISTORY_CACHE_DIR, HISTORY_CACHE_MARKER, history_cache_base, history_cache_last_used,
+        history_cache_root, verify_history_cache_generation,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -238,6 +238,121 @@ pub(crate) fn purge_caches(p: &Project, apply: bool) -> Result<Value> {
         "requested":true, "eligible":eligible, "purged":!removed.is_empty(),
         "directories":directories,"candidates":candidates,"removed":removed,"blocked":blocked,"retained":retained,
         "kept":kept
+    }))
+}
+
+/// How many of the most recently used Git pack cache generations prune
+/// keeps, besides those of live grafts' bases and those used within
+/// [`PACK_CACHE_GRACE_SECS`].
+pub(crate) const PACK_CACHE_KEEP: usize = 8;
+/// A generation created or read this recently is kept: an add may be
+/// reading it.
+pub(crate) const PACK_CACHE_GRACE_SECS: u64 = 3600;
+
+/// Trim the Git pack cache to the generations a future add is likely to
+/// use: those of the commits live grafts were created at, the
+/// [`PACK_CACHE_KEEP`] most recently created or read, and any created or
+/// read in the last [`PACK_CACHE_GRACE_SECS`]. The rest are verified and
+/// deleted through the cache quarantine, as `--purge-cache` deletes them;
+/// a preview lists the candidates without reading them. Generations are
+/// only seeds: every graft holds its own copy of the packs
+/// it was built from, so an add reading one that is deleted meanwhile falls
+/// back to building its packs again.
+pub(crate) fn trim_pack_cache(p: &Project, apply: bool) -> Result<Value> {
+    let skipped = |reason: &str| Ok(json!({"trimmed": false, "reason": reason}));
+    if p.has_legacy_workspace_records()? {
+        return skipped("legacy workspace registry may still reference project caches");
+    }
+    let Some(root) = history_cache_root(&p.state)? else {
+        return Ok(json!({"trimmed": false, "kept": 0, "candidates": [], "removed": []}));
+    };
+    let Some(live) = crate::workspace::live_bases(p)? else {
+        return skipped("a damaged graft record hides which bases live grafts use");
+    };
+    let container = cache::directory_identity(&root)?;
+    let check_container = || {
+        ensure!(
+            history_cache_root(&p.state)?.as_deref() == Some(root.as_path())
+                && cache::directory_identity(&root)? == container,
+            "Git history cache changed during trim"
+        );
+        Ok(())
+    };
+    let now = crate::registry::now();
+    let mut generations = Vec::new();
+    let mut blocked = Vec::new();
+    for entry in fs::read_dir(&root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        // The marker, publications in progress and quarantines start with
+        // something other than an object format.
+        let Some(base) = name.to_str().and_then(history_cache_base) else {
+            continue;
+        };
+        let path = entry.path();
+        match history_cache_last_used(&path) {
+            Ok(used) => generations.push((used, live.contains(base), name.clone(), path)),
+            Err(error) => blocked.push(failure(&path, &error)),
+        }
+    }
+    generations.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+    let mut candidates = Vec::new();
+    let mut removed = Vec::new();
+    let mut retained = Vec::new();
+    let mut kept = 0;
+    for (rank, (used, live, name, path)) in generations.into_iter().enumerate() {
+        if live || rank < PACK_CACHE_KEEP || now.saturating_sub(used) < PACK_CACHE_GRACE_SECS {
+            kept += 1;
+            continue;
+        }
+        // A preview reads no pack bytes: verification is the deletion's.
+        if !apply {
+            candidates.push(path);
+            continue;
+        }
+        let verify = |candidate: &Path| -> Result<[u8; 32]> {
+            check_owned_tree(candidate)?;
+            verify_history_cache_generation(candidate, &p.state, &name)
+        };
+        let inspected = (|| {
+            check_container()?;
+            let identity = cache::directory_identity(&path)?;
+            let proof = verify(&path)?;
+            ensure!(
+                cache::directory_identity(&path)? == identity,
+                "cache directory changed during verification"
+            );
+            Ok((identity, proof))
+        })();
+        let (identity, proof) = match inspected {
+            Ok(inspected) => inspected,
+            Err(error) => {
+                blocked.push(failure(&path, &error));
+                continue;
+            }
+        };
+        // An add that read it while it was verified keeps it.
+        if history_cache_last_used(&path).ok() != Some(used) {
+            kept += 1;
+            continue;
+        }
+        candidates.push(path.clone());
+        match cache::purge_directory(&path, &identity, check_container, |moved| {
+            ensure!(
+                verify(moved)? == proof,
+                "cache verification changed during quarantine"
+            );
+            Ok(())
+        }) {
+            Ok(()) => removed.push(path),
+            Err(PurgeFailure::Unmoved(error)) => blocked.push(failure(&path, &error)),
+            Err(PurgeFailure::Retained { path: moved, error }) => retained
+                .push(json!({"path":moved,"original_path":path,"reason":api::error_json(&error)})),
+        }
+    }
+    Ok(json!({
+        "trimmed": !removed.is_empty(), "kept": kept, "candidates": candidates,
+        "removed": removed, "blocked": blocked, "retained": retained,
     }))
 }
 

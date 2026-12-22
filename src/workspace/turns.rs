@@ -1836,6 +1836,7 @@ mod tests {
                 apply: true,
                 purge_cache: false,
                 purge_archives: None,
+                archive_idle: None,
                 background: false,
                 skip_hooks: false,
             }),

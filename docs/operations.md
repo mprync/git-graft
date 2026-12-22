@@ -479,10 +479,27 @@ Either way the graft keeps a record and a `recovery_lease`. An archive is the gr
 An expired graft, one whose lease has not been renewed in time, is handled by what it holds. `prune` reports each with a `reason`.
 
 - With nothing unique it is deleted (`deleted`, or `eligible` in a preview) and can be restored like a removed graft. Ignored files never keep it, and work that a local branch of the primary already contains counts as merged.
-- With uncommitted edits, untracked files, a stash or unmerged commits (`dirty`, `changed`) it is slimmed: only its disposable ignored files are deleted, and it stays active with its lease and work. `slimmed` counts the paths. A slimmed graft is never archived or expired; it stays until someone merges or removes it.
+- With uncommitted edits, untracked files, a stash or unmerged commits (`dirty`, `changed`) it is slimmed: only its disposable ignored files are deleted, and it stays active with its lease and work. `slimmed` counts the paths. A slimmed graft is never archived or expired on its own; it stays until someone merges or removes it, or you [archive it once idle](#archive-abandoned-grafts).
 - Locked grafts, grafts in the middle of an operation or held by another command, and grafts with nested repositories or linked checkouts are left untouched. So are grafts whose `pre-archive` hooks fail (`hook_failed`) or were not allowed to run (`hooks_not_run`).
 
 On a project with many grafts holding large ignored trees, such as `node_modules`, `prune` can take minutes: it reads every expired graft's files, and `--apply` deletes them. The [cleanup](#cleanup-without-being-asked) Graft starts on its own does this in the background, so no command waits for it.
+
+Prune also trims the cache of verified Git packs that `add` keeps in `.git/graft/independent-packs-v2`, one generation per commit a graft was built at, which lets the next graft at that commit or a later one reuse them. It keeps the generations of the commits live grafts were created at, the 8 most recently created or read, and any created or read in the last hour; it deletes the rest, after checking each is still the one Graft published, and reports them under `pack_cache`: `candidates` in a preview, `removed` with `--apply`, and `kept`, the number left. Generations are only seeds: every graft has its own copy of the packs it was built from, so trimming never changes a graft, and an `add` that wanted a trimmed generation builds its packs again. The trim runs after prune releases its locks, so adds go on meanwhile. `--purge-cache` still deletes every cache once all grafts are retired.
+
+### Archive abandoned grafts
+
+A graft kept for its work stays until its lease holder merges or removes it, and only the lease holder can. When the session that created it is gone, its lease is gone with it. As the repository's owner, run, from the primary checkout:
+
+```sh
+git graft prune --archive-idle 3            # preview: archive_eligible
+git graft prune --archive-idle 3 --apply    # archive them
+```
+
+`--archive-idle DAYS` (at least 1) archives each expired graft that prune would otherwise slim for its work (`dirty` or `changed`), as `remove --discard` would: its disposable ignored files are deleted, the `pre-archive` hooks run, and its repository and files move to `.retired`, so nothing it holds is lost. A graft is archived only when it has been idle for DAYS: no command with its lease, no change to its `HEAD`, index, refs or their logs, and no change to a tracked or untracked file that holds its work. Ignored files such as build output do not count. A graft a process works in, judged by each process's working directory, is not archived either; on Windows the move fails instead, as Windows refuses to move a directory a process works in. Each graft kept active says why in `not_archived`: `recently_active`, `in_use`, or `activity_unverified` when its activity could not be read. Locked grafts, and everything prune never touches, stay as they are.
+
+Each archived graft's entry has the reason `archived` and its `recovery_lease`. Keep it: `restore NAME --lease <recovery_lease>` brings the graft back with everything it held, and its old lease, if its session comes back, answers `graft_archived`, which tells it to restore. The archive [expires](#expiry) `recovery_days` after it was archived, as any other.
+
+This is the owner's decision, not an agent's: Graft's own [cleanup](#cleanup-without-being-asked) never archives an idle graft, and MCP offers no way to. Prune already requires the state directory to be private to you, so only you, the owner of the repository's Graft state, can run it.
 
 ### Expiry
 
@@ -625,4 +642,6 @@ These codes and fields tell you that Graft kept something instead of deleting or
 | `retained`, `retained_path` | `deps layer remove` moved the layer to `.git/graft/retained-layers/` instead of deleting it. | Delete `retained_path` yourself once you no longer need the install. |
 | prune `reason` `error`, `archive_occupied`, `busy` | Prune could not check or retire this graft (`error` carries the message), found its place in `.retired` occupied, or found it busy. It went on with the others. | Fix the named problem, then rerun `prune`. |
 | prune `reason` `hooks_not_run` | The caller may not run hooks, so an expired graft with `pre-archive` hooks was kept. | Run `git graft prune --apply` on the command line. |
+| prune `reason` `archived` (with `recovery_lease`), `archive_eligible` | `prune --archive-idle` archived an idle graft that held work, or would in a preview. Its files and refs are in its archive. | Keep `recovery_lease`; `restore` brings the graft back. |
+| prune `not_archived` | `prune --archive-idle` kept an expired graft that holds work active: `recently_active`, `in_use` (a process works in it) or `activity_unverified`. | Wait, or stop what works in it, and rerun. |
 | `grafts_skipped` | In `.git/graft/cleanup.log`: the cleanup pruned no graft because the project's hooks need trust. | Read the hooks and run `git graft hook trust`. |

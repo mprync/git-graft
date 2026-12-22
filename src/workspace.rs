@@ -22,10 +22,11 @@ use crate::{
     api, config::Config, engine, git, include, layer, registry::Project, runtime::Runtime, storage,
 };
 pub(crate) use objects::{
-    HISTORY_CACHE_DIR, HISTORY_CACHE_MARKER, history_cache_root, verify_history_cache_generation,
+    HISTORY_CACHE_DIR, HISTORY_CACHE_MARKER, history_cache_base, history_cache_last_used,
+    history_cache_root, verify_history_cache_generation,
 };
-pub(crate) use registry::has_live;
 use registry::{Record, Status};
+pub(crate) use registry::{has_live, live_bases};
 pub use remotes::Pushing;
 pub(crate) use turns::validate_resource;
 
