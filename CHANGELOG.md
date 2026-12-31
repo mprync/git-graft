@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ### Added
 
 - Archive grafts whose agent session ended without merging them with `git graft prune --archive-idle DAYS --apply`. Only grafts nobody has touched for DAYS and no process works in are archived, and `restore` brings each back.
@@ -118,7 +120,8 @@ First public release.
 - Interrupted adds and merges resume or reverse safely from the files on disk.
 - A damaged record or a moved primary checkout fails safely without affecting other grafts.
 
-[Unreleased]: https://github.com/mprync/git-graft/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/mprync/git-graft/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/mprync/git-graft/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/mprync/git-graft/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/mprync/git-graft/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mprync/git-graft/compare/v0.2.0...v0.3.0
