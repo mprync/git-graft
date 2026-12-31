@@ -453,6 +453,8 @@ If `add` stops before it finishes, for example because it was killed during the 
 
 Retry the same request. Graft deletes nothing then: it archives the whole unfinished attempt under a new lease, then builds the graft again at the same name and path. The reply lists each archived attempt in `archived_attempts`, with its `archive_path` and `lease`, and so do the graft's later `status`, merge and remove receipts, `restore` replies and `prune` entries. Copy anything you need from `archive_path`; its files are kept byte for byte, including untracked, ignored and edited files, until the archive [expires](#expiry). A retry while the first attempt is still running waits for it and returns its graft. On Windows, a process that still has a file open in the attempt can block the archive move; the retry then reports `workspace_busy` and leaves the attempt in place, so retry again once that process exits.
 
+If nobody retries it, for example because the `add` was killed before its reply was read and the request ID was not kept, [prune](#prune) archives the attempt the same way once it expires, 24 hours after it began, and its name is free again. No lease is needed. The original request can still be retried afterwards.
+
 An archived creation that never finished cannot be restored: `restore` with its lease, or with the lease of a pending graft you archived with `remove --discard`, fails with `unfinished_creation` and leaves the archive exactly as it was. `details.archive_path` names it; copy what you need from there, or run `add` again.
 
 ## Retiring grafts
@@ -480,6 +482,7 @@ An expired graft, one whose lease has not been renewed in time, is handled by wh
 
 - With nothing unique it is deleted (`deleted`, or `eligible` in a preview) and can be restored like a removed graft. Ignored files never keep it, and work that a local branch of the primary already contains counts as merged.
 - With uncommitted edits, untracked files, a stash or unmerged commits (`dirty`, `changed`) it is slimmed: only its disposable ignored files are deleted, and it stays active with its lease and work. `slimmed` counts the paths. A slimmed graft is never archived or expired on its own; it stays until someone merges or removes it, or you [archive it once idle](#archive-abandoned-grafts).
+- An `add` that never finished is archived whole (`archived`, or `archive_eligible` in a preview), as [a retry](#interrupted-add) would. No `pre-archive` hook runs, as no hook set it up, and `restore` cannot reopen it. One whose `add` is still running is `busy`.
 - Locked grafts, grafts in the middle of an operation or held by another command, and grafts with nested repositories or linked checkouts are left untouched. So are grafts whose `pre-archive` hooks fail (`hook_failed`) or were not allowed to run (`hooks_not_run`).
 
 On a project with many grafts holding large ignored trees, such as `node_modules`, `prune` can take minutes: it reads every expired graft's files, and `--apply` deletes them. The [cleanup](#cleanup-without-being-asked) Graft starts on its own does this in the background, so no command waits for it.
@@ -643,5 +646,6 @@ These codes and fields tell you that Graft kept something instead of deleting or
 | prune `reason` `error`, `archive_occupied`, `busy` | Prune could not check or retire this graft (`error` carries the message), found its place in `.retired` occupied, or found it busy. It went on with the others. | Fix the named problem, then rerun `prune`. |
 | prune `reason` `hooks_not_run` | The caller may not run hooks, so an expired graft with `pre-archive` hooks was kept. | Run `git graft prune --apply` on the command line. |
 | prune `reason` `archived` (with `recovery_lease`), `archive_eligible` | `prune --archive-idle` archived an idle graft that held work, or would in a preview. Its files and refs are in its archive. | Keep `recovery_lease`; `restore` brings the graft back. |
+| prune `reason` `archived` (without `recovery_lease`), `archive_eligible` | Prune archived an expired `add` that never finished, or would in a preview, or finished an archive that was interrupted. | Nothing. To build the graft an unfinished `add` was for, run `add` again. |
 | prune `not_archived` | `prune --archive-idle` kept an expired graft that holds work active: `recently_active`, `in_use` (a process works in it) or `activity_unverified`. | Wait, or stop what works in it, and rerun. |
 | `grafts_skipped` | In `.git/graft/cleanup.log`: the cleanup pruned no graft because the project's hooks need trust. | Read the hooks and run `git graft hook trust`. |

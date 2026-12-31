@@ -1987,6 +1987,13 @@ fn claims(
         && !r.status.retired()
 }
 
+/// Give the unfinished attempt `r` a lease of its own, so the lease of its
+/// request can name the graft a retry builds.
+fn supersede(p: &Project, r: &mut Record) -> Result<()> {
+    r.superseded_by = Some(std::mem::replace(&mut r.lease, Uuid::new_v4().to_string()));
+    persist(p, r)
+}
+
 /// [`reserve`], returning the workspace lock the build must hold.
 pub(super) fn reserve_locked(
     p: &Project,
@@ -2049,10 +2056,8 @@ pub(super) fn reserve_locked(
             if r.status == Status::Active {
                 return Ok((r, lock));
             }
-            // An earlier attempt stopped before it finished. Give it a lease
-            // of its own, so this request's lease can name the new graft.
-            r.superseded_by = Some(std::mem::replace(&mut r.lease, Uuid::new_v4().to_string()));
-            persist(p, &r)?;
+            // An earlier attempt stopped before it finished.
+            supersede(p, &mut r)?;
         }
         // Archive the whole attempt, so nothing it held is lost.
         if let Err(error) = begin_retirement(p, &mut r, Status::Dropped, None, Keep::Archive) {
@@ -3768,6 +3773,52 @@ fn last_activity(r: &Record) -> Result<u64> {
     Ok(changed.max(r.heartbeat))
 }
 
+/// [`prune_one`] for a creation that never finished, whose `add` may have
+/// been killed before anybody read its lease. It is archived whole, as a
+/// retry of its request would, and the request can still be retried. No hook
+/// runs, as none has set the graft up. `unverified` says why its path does
+/// not hold it.
+fn prune_unfinished(
+    p: &Project,
+    r: &mut Record,
+    apply: bool,
+    unverified: Option<String>,
+) -> Result<(&'static str, bool, Option<String>)> {
+    let _lock = match open_existing_lock(p, &r.name) {
+        // An `add` that is still building it holds the lock.
+        Err(error) if is_busy(&error) => return Ok(("busy", unverified.is_none(), None)),
+        locked => locked?,
+    };
+    // An `add` that finished or replaced it since the records were read did
+    // so under this lock.
+    match matching_record(&record_directory(p, false)?, r) {
+        Ok(stored) => *r = stored,
+        Err(_) => return Ok(("busy", unverified.is_none(), None)),
+    }
+    // One stopped before it reached its path is still where it was staged.
+    let staged = match &r.transition {
+        Some(Transition::Place { from }) => {
+            placement_source(&workspaces(p, false)?, r, from)?;
+            verify_endpoint(p, r, from).is_ok()
+        }
+        _ => false,
+    };
+    if !staged && unverified.is_some() {
+        return Ok(("missing_or_replaced", false, unverified));
+    }
+    if !apply {
+        return Ok(("archive_eligible", unverified.is_none(), None));
+    }
+    // Checked before the lease changes, so a graft that cannot be archived
+    // keeps the one its request has.
+    retirement_destination(p, r)?;
+    if r.superseded_by.is_none() {
+        supersede(p, r)?;
+    }
+    begin_retirement(p, r, Status::Dropped, None, Keep::Archive)?;
+    Ok(("archived", false, None))
+}
+
 /// The prune reason for one expired graft, whether it is available, and why
 /// its checkout could not be verified when it is missing or replaced, or
 /// could not be slimmed. The report of a `pre-archive` hook run for the
@@ -3804,6 +3855,8 @@ fn prune_one(
     let unverified = endpoint.as_ref().err().map(|error| format!("{error:#}"));
     let reason = if r.locked.is_some() {
         "locked"
+    } else if r.status == Status::Pending && r.retiring_to().is_none() {
+        return prune_unfinished(p, r, apply, unverified);
     } else if r.plan.is_some() || r.transition.is_some() || r.status == Status::Pending {
         "transition_in_progress"
     } else if !available {
@@ -6609,6 +6662,100 @@ pub(in crate::workspace) mod tests {
         assert!(!retried.path.exists());
         let public = serde_json::to_value(recoverable(p)?)?;
         assert!(!serde_json::to_string(&public)?.contains(&lease));
+        Ok(())
+    }
+
+    #[test]
+    fn prune_archives_an_expired_unfinished_creation_whole() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let lease = Uuid::new_v4().to_string();
+        let again = || reserve(p, "pending", Some(&lease), None, Some("agent"), Value::Null);
+        let mut left = again()?;
+        fs::write(left.path.join("partial"), "keep it")?;
+        let marked = fs::read(left.path.join(".git/index.lock"))?;
+        // Until its lease expires, prune leaves it for a retry.
+        assert!(prune(p, true)?.is_empty());
+
+        left.heartbeat = 0;
+        persist(p, &left)?;
+        // Another command still building it holds its lock.
+        {
+            let _building = workspace_lock(p, "pending")?;
+            for apply in [false, true] {
+                assert_eq!(prune(p, apply)?[0].reason, Some("busy"));
+            }
+        }
+        assert_eq!(prune(p, false)?[0].reason, Some("archive_eligible"));
+        assert_eq!(load(p, "pending")?.lease, lease);
+        assert_eq!(fs::read_to_string(left.path.join("partial"))?, "keep it");
+
+        let pruned = prune(p, true)?;
+        assert_eq!(
+            (pruned[0].reason, pruned[0].available),
+            (Some("archived"), false)
+        );
+        assert!(!exists(&left.path)? && prune(p, true)?.is_empty());
+
+        // The request can still be retried, and names what was archived.
+        let retried = again()?;
+        assert_eq!((&retried.lease, &retried.path), (&lease, &left.path));
+        let attempts = archived_attempts(p, &retried)?;
+        assert_eq!(attempts.len(), 1, "{attempts:?}");
+        let archive = PathBuf::from(attempts[0]["archive_path"].as_str().context("archive")?);
+        assert_eq!(fs::read_to_string(archive.join("partial"))?, "keep it");
+        assert_eq!(fs::read(archive.join(".git/index.lock"))?, marked);
+        // The archive expires like any other.
+        assert_eq!(purge_archived(p, 0, true)?.len(), 1);
+        assert!(!exists(&archive)? && exists(&retried.path)?);
+        Ok(())
+    }
+
+    #[test]
+    fn prune_archives_a_creation_stopped_while_placed_and_keeps_foreign_paths() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        // Stopped before the graft was moved to its path, which stayed free
+        // for one and was taken by something else for the other.
+        let mut placed = Vec::new();
+        for name in ["free", "taken", "gone"] {
+            let mut r = reserve(p, name, None, None, Some("agent"), Value::Null)?;
+            let stage = p.root.join(format!(".pending-{name}"));
+            fs::write(r.path.join("partial"), name)?;
+            rename_exclusive(&r.path, &stage)?;
+            r.transition = Some(Transition::Place {
+                from: stage.clone(),
+            });
+            r.heartbeat = 0;
+            persist(p, &r)?;
+            placed.push((r, stage));
+        }
+        fs::create_dir(&placed[1].0.path)?;
+        fs::write(placed[1].0.path.join("foreign"), "foreign contents")?;
+        fs::remove_dir_all(&placed[2].1)?;
+
+        for (apply, reason) in [(false, "archive_eligible"), (true, "archived")] {
+            let reasons: std::collections::HashMap<_, _> = prune(p, apply)?
+                .into_iter()
+                .map(|entry| (entry.name, entry.reason))
+                .collect();
+            assert_eq!(reasons["free"], Some(reason));
+            assert_eq!(reasons["taken"], Some(reason));
+            assert_eq!(reasons["gone"], Some("missing_or_replaced"));
+        }
+        let records = scan(p)?.records;
+        for (r, stage) in &placed[..2] {
+            let kept = records.iter().find(|kept| kept.id == r.id).unwrap();
+            let archive = kept.archive.as_ref().context("missing archive")?;
+            assert_eq!(fs::read_to_string(archive.join("partial"))?, r.name);
+            assert!(!exists(stage)?);
+        }
+        assert_eq!(
+            fs::read_to_string(placed[1].0.path.join("foreign"))?,
+            "foreign contents"
+        );
+        // One whose files are gone keeps its record and its lease.
+        assert_eq!(load(p, "gone")?.lease, placed[2].0.lease);
         Ok(())
     }
 

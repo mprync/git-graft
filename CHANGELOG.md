@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A graft whose `add` was killed before you got its lease no longer stays forever. Once it expires, `prune` and the hourly cleanup archive it whole, and its archive expires like any other.
 - The cache of Git packs that speeds up `add` no longer grows without bound: `prune` and the hourly cleanup keep the generations live grafts and recent adds use, and delete the rest.
 
 ## [0.5.0] - 2026-12-06
