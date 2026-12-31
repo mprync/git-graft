@@ -804,14 +804,16 @@ mod tests {
             }
             let (p, lock) = Project::open_at(Project::paths(&repo)?, false)?;
             drop(lock);
-            // Without copy-on-write clones, as on some Linux filesystems,
-            // there is no pack cache. APFS always has them.
-            let Some(root) = crate::workspace::history_cache_root(&p.state)? else {
-                if cfg!(target_os = "macos") {
-                    panic!("no pack cache");
-                }
+            // Without copy-on-write clones, as on ext4 and NTFS, the cache
+            // holds no generations, and there is nothing to trim.
+            let probe = repo.join("step-1.txt");
+            if crate::storage::clone_file(&probe, &temp.path().join("probe")).is_err() {
+                let applied = prune(&repo, true, None)?;
+                assert_eq!(applied["pack_cache"]["kept"], 0, "{applied}");
+                assert_eq!(applied["pack_cache"]["removed"], json!([]), "{applied}");
                 return Ok(());
-            };
+            }
+            let root = crate::workspace::history_cache_root(&p.state)?.context("no pack cache")?;
             let generation = |base: &str| root.join(format!("sha1-{base}"));
             assert!(bases.iter().all(|base| generation(base).exists()));
             // Only the graft at the oldest commit stays live.
