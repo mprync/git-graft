@@ -80,6 +80,89 @@ pub(crate) fn start_time(pid: u32) -> Option<String> {
     exists.then(String::new)
 }
 
+/// A process whose working directory is `dir` or inside it, if one is
+/// found. Processes of other users cannot be inspected and are not found;
+/// a graft's directory is private to its owner. On Windows none is
+/// found: Windows refuses to move a directory a process works in, so the
+/// move that would retire the graft fails instead.
+#[cfg(target_os = "macos")]
+pub(crate) fn working_in(dir: &std::path::Path) -> anyhow::Result<Option<u32>> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::fs::canonicalize(dir)?;
+    let mut pids: Vec<libc::pid_t> = vec![0; 4096];
+    loop {
+        let bytes = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>())?;
+        // SAFETY: `pids` is a writable buffer of `bytes` bytes.
+        let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        anyhow::ensure!(
+            count >= 0,
+            "list processes: {}",
+            std::io::Error::last_os_error()
+        );
+        let count = usize::try_from(count)?;
+        if count < pids.len() {
+            pids.truncate(count);
+            break;
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    for pid in pids.into_iter().filter(|pid| *pid > 0) {
+        let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is a writable buffer of `size` bytes for the call.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        // Gone meanwhile, or another user's.
+        if written != size {
+            continue;
+        }
+        // SAFETY: the kernel wrote a NUL-terminated path into the buffer.
+        let cwd = unsafe { std::ffi::CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
+        if std::path::Path::new(std::ffi::OsStr::from_bytes(cwd.to_bytes())).starts_with(&dir) {
+            return Ok(u32::try_from(pid).ok());
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn working_in(dir: &std::path::Path) -> anyhow::Result<Option<u32>> {
+    let dir = std::fs::canonicalize(dir)?;
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        // Gone meanwhile, or another user's.
+        if std::fs::read_link(entry.path().join("cwd")).is_ok_and(|cwd| cwd.starts_with(&dir)) {
+            return Ok(Some(pid));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(windows)]
+pub(crate) fn working_in(_dir: &std::path::Path) -> anyhow::Result<Option<u32>> {
+    Ok(None)
+}
+
+/// Elsewhere it cannot be told, which counts as in use.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+pub(crate) fn working_in(_dir: &std::path::Path) -> anyhow::Result<Option<u32>> {
+    anyhow::bail!("finding the processes working in a directory is unsupported on this platform")
+}
+
 /// Whether process `pid` is running and started at `start`.
 pub(crate) fn alive(pid: u32, start: &str) -> bool {
     start_time(pid).is_some_and(|now| now == start)
@@ -112,6 +195,25 @@ mod tests {
             assert!(!alive(pid, &format!("{start}-earlier")));
         }
         assert_eq!(start_time(u32::MAX), None);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn finds_a_process_working_in_a_directory() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let inside = dir.path().join("inside");
+        std::fs::create_dir(&inside)?;
+        assert_eq!(working_in(dir.path())?, None);
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(&inside)
+            .spawn()?;
+        let found = working_in(dir.path());
+        child.kill()?;
+        child.wait()?;
+        assert_eq!(found?, Some(child.id()));
+        assert_eq!(working_in(dir.path())?, None);
+        Ok(())
     }
 
     /// Process 1, the system's first process, runs as the superuser. When

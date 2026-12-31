@@ -236,6 +236,7 @@ impl<'a> Cache<'a> {
             return Ok(None);
         }
         let (receipt, _) = read_receipt(&self.key, self.format, self.base)?;
+        mark_used(&self.key);
         let bytes = receipt
             .packs
             .iter()
@@ -416,6 +417,35 @@ fn won(renamed: std::io::Result<()>) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Record that a generation was read, so cleanup keeps the generations in
+/// use: its directory's modification time is when it was last created or
+/// read. Best effort; a generation that cannot be marked only looks older.
+fn mark_used(key: &Path) {
+    let _ = File::open(key).and_then(|dir| dir.set_modified(std::time::SystemTime::now()));
+}
+
+/// When the generation at `path` was last created or read, in Unix seconds.
+pub(crate) fn history_cache_last_used(path: &Path) -> Result<u64> {
+    let modified = fs::symlink_metadata(path)?.modified()?;
+    Ok(modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs()))
+}
+
+/// The commit a generation named `name` was built for, or None for a name
+/// this backend does not create. `sha1-<oid>` and `sha1-<oid>-shallow-<key>`
+/// both name `<oid>`.
+pub(crate) fn history_cache_base(name: &str) -> Option<&str> {
+    let (format, key) = name.split_once('-')?;
+    let width = match format {
+        "sha1" => 40,
+        "sha256" => 64,
+        _ => return None,
+    };
+    let base = key.split_once("-shallow-").map_or(key, |(base, _)| base);
+    (base.len() == width && base.bytes().all(|b| b.is_ascii_hexdigit())).then_some(base)
 }
 
 /// Locate only the cache namespace created by this object backend.

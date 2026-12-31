@@ -11,6 +11,7 @@ use std::{
     fs::{self, File},
     io,
     path::{Component, Path, PathBuf},
+    time::SystemTime,
 };
 use uuid::Uuid;
 
@@ -286,6 +287,14 @@ pub struct Summary {
     /// graft it kept for its work, or with a preview would discard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slimmed: Option<usize>,
+    /// For `prune --archive-idle`, the lease that restores a graft it
+    /// archived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_lease: Option<String>,
+    /// For `prune --archive-idle`, why a graft kept for its work was not
+    /// archived: `recently_active`, `in_use` or `activity_unverified`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_archived: Option<&'static str>,
 }
 
 fn summary(r: &Record, available: bool, reason: Option<&'static str>) -> Summary {
@@ -325,6 +334,8 @@ fn summary(r: &Record, available: bool, reason: Option<&'static str>) -> Summary
         archived_attempts: Vec::new(),
         hooks: Vec::new(),
         slimmed: None,
+        recovery_lease: None,
+        not_archived: None,
     }
 }
 
@@ -1976,6 +1987,13 @@ fn claims(
         && !r.status.retired()
 }
 
+/// Give the unfinished attempt `r` a lease of its own, so the lease of its
+/// request can name the graft a retry builds.
+fn supersede(p: &Project, r: &mut Record) -> Result<()> {
+    r.superseded_by = Some(std::mem::replace(&mut r.lease, Uuid::new_v4().to_string()));
+    persist(p, r)
+}
+
 /// [`reserve`], returning the workspace lock the build must hold.
 pub(super) fn reserve_locked(
     p: &Project,
@@ -2038,10 +2056,8 @@ pub(super) fn reserve_locked(
             if r.status == Status::Active {
                 return Ok((r, lock));
             }
-            // An earlier attempt stopped before it finished. Give it a lease
-            // of its own, so this request's lease can name the new graft.
-            r.superseded_by = Some(std::mem::replace(&mut r.lease, Uuid::new_v4().to_string()));
-            persist(p, &r)?;
+            // An earlier attempt stopped before it finished.
+            supersede(p, &mut r)?;
         }
         // Archive the whole attempt, so nothing it held is lost.
         if let Err(error) = begin_retirement(p, &mut r, Status::Dropped, None, Keep::Archive) {
@@ -2797,6 +2813,23 @@ pub fn has_live(p: &Project) -> Result<bool> {
             .records
             .iter()
             .any(|r| !r.status.retired() || r.transition.is_some()))
+}
+
+/// The commits the grafts that are not archived were created at, or None
+/// when a record is damaged, since its graft's base cannot be told.
+pub fn live_bases(p: &Project) -> Result<Option<HashSet<String>>> {
+    let registry = scan(p)?;
+    if !registry.damaged.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        registry
+            .records
+            .iter()
+            .filter(|r| !r.status.retired() || r.transition.is_some())
+            .filter_map(|r| r.base.clone())
+            .collect(),
+    ))
 }
 
 /// The IDs of the grafts that are not archived. A damaged record counts, as
@@ -3587,7 +3620,7 @@ fn remove_tree(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 pub fn prune(p: &Project, apply: bool) -> Result<Vec<Summary>> {
-    prune_with(p, apply, &mut |_: &Record| Ok(Vec::new()))
+    prune_with(p, apply, None, &mut |_: &Record| Ok(Vec::new()))
 }
 
 /// The archives `prune --purge-archives DAYS` finds and, with `apply`,
@@ -3605,13 +3638,15 @@ pub fn purge_archived(p: &Project, days: u64, apply: bool) -> Result<Vec<Value>>
 }
 
 /// Delete expired grafts with nothing unique, and slim those kept for their
-/// work down to it. Archives, foreign paths and refs are retained. A preview
-/// performs the same checks without writing, and never calls the host's
-/// `pre_archive`. An error on one graft is reported on that graft, and prune
-/// goes on.
+/// work down to it. With `archive_idle` seconds, archive instead those kept
+/// for their work that have been idle that long (see [`idle_refusal`]).
+/// Archives, foreign paths and refs are retained. A preview performs the
+/// same checks without writing, and never calls the host's `pre_archive`.
+/// An error on one graft is reported on that graft, and prune goes on.
 pub(super) fn prune_with(
     p: &Project,
     apply: bool,
+    archive_idle: Option<u64>,
     host: &mut dyn PruneHost,
 ) -> Result<Vec<Summary>> {
     let mut result = Vec::new();
@@ -3626,10 +3661,17 @@ pub(super) fn prune_with(
         }
         let mut hooks = Vec::new();
         let mut slimmed = None;
-        let mut entry = match prune_one(p, &mut r, apply, host, &mut hooks, &mut slimmed) {
+        let mut idle = IdleArchive {
+            after: archive_idle,
+            ..IdleArchive::default()
+        };
+        let pruned = prune_one(p, &mut r, apply, host, &mut hooks, &mut slimmed, &mut idle);
+        let mut entry = match pruned {
             Ok((reason, available, error)) => Summary {
                 error,
                 slimmed,
+                recovery_lease: idle.recovery_lease,
+                not_archived: idle.refused,
                 ..summary(&r, available, Some(reason))
             },
             // Without the project lock, prune must not go on to other grafts.
@@ -3658,6 +3700,125 @@ fn eligibility(p: &Project, r: &Record, detached: Option<usize>) -> (Option<&'st
     prune_eligibility(p, r, detached).unwrap_or((Some("git_state_unverified"), false))
 }
 
+/// What `prune --archive-idle` asks of one graft, and what came of it.
+#[derive(Default)]
+struct IdleArchive {
+    /// How long, in seconds, a graft kept for its work must have been idle
+    /// to be archived; None when not asked.
+    after: Option<u64>,
+    /// Why the graft was kept active instead.
+    refused: Option<&'static str>,
+    /// The lease that restores the graft once archived.
+    recovery_lease: Option<String>,
+}
+
+/// Why `prune --archive-idle` keeps the graft `r` active, or None when it
+/// has been idle at least `secs`: no command with its lease, no Git change
+/// and no change to a file holding its work in that time, and no process
+/// working in it.
+fn idle_refusal(r: &Record, secs: u64) -> Result<Option<&'static str>> {
+    if now().saturating_sub(last_activity(r)?) < secs {
+        return Ok(Some("recently_active"));
+    }
+    if crate::process::working_in(&r.path)?.is_some() {
+        return Ok(Some("in_use"));
+    }
+    Ok(None)
+}
+
+/// When the graft `r` was last used, in Unix seconds: its last command with
+/// its lease (its creation renews it too), the last change to its Git metadata (HEAD, the
+/// index, refs and their logs), or the last change to a file holding its
+/// work. Ignored files, such as build output, do not count; a build still
+/// running works in the graft, which [`idle_refusal`] checks.
+fn last_activity(r: &Record) -> Result<u64> {
+    fn walk(path: &Path, last: &mut SystemTime) -> Result<()> {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        *last = (*last).max(metadata.modified()?);
+        if metadata.is_dir() {
+            for entry in fs::read_dir(path)? {
+                walk(&entry?.path(), last)?;
+            }
+        }
+        Ok(())
+    }
+    let mut last = SystemTime::UNIX_EPOCH;
+    let git = r.path.join(".git");
+    for name in [
+        "HEAD",
+        "index",
+        "ORIG_HEAD",
+        "FETCH_HEAD",
+        "packed-refs",
+        "refs",
+        "logs",
+    ] {
+        walk(&git.join(name), &mut last)?;
+    }
+    for change in git::edits(&r.path)? {
+        let path = r.path.join(&change.path);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) => last = last.max(metadata.modified()?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let changed = last
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    Ok(changed.max(r.heartbeat))
+}
+
+/// [`prune_one`] for a creation that never finished, whose `add` may have
+/// been killed before anybody read its lease. It is archived whole, as a
+/// retry of its request would, and the request can still be retried. No hook
+/// runs, as none has set the graft up. `unverified` says why its path does
+/// not hold it.
+fn prune_unfinished(
+    p: &Project,
+    r: &mut Record,
+    apply: bool,
+    unverified: Option<String>,
+) -> Result<(&'static str, bool, Option<String>)> {
+    let _lock = match open_existing_lock(p, &r.name) {
+        // An `add` that is still building it holds the lock.
+        Err(error) if is_busy(&error) => return Ok(("busy", unverified.is_none(), None)),
+        locked => locked?,
+    };
+    // An `add` that finished or replaced it since the records were read did
+    // so under this lock.
+    match matching_record(&record_directory(p, false)?, r) {
+        Ok(stored) => *r = stored,
+        Err(_) => return Ok(("busy", unverified.is_none(), None)),
+    }
+    // One stopped before it reached its path is still where it was staged.
+    let staged = match &r.transition {
+        Some(Transition::Place { from }) => {
+            placement_source(&workspaces(p, false)?, r, from)?;
+            verify_endpoint(p, r, from).is_ok()
+        }
+        _ => false,
+    };
+    if !staged && unverified.is_some() {
+        return Ok(("missing_or_replaced", false, unverified));
+    }
+    if !apply {
+        return Ok(("archive_eligible", unverified.is_none(), None));
+    }
+    // Checked before the lease changes, so a graft that cannot be archived
+    // keeps the one its request has.
+    retirement_destination(p, r)?;
+    if r.superseded_by.is_none() {
+        supersede(p, r)?;
+    }
+    begin_retirement(p, r, Status::Dropped, None, Keep::Archive)?;
+    Ok(("archived", false, None))
+}
+
 /// The prune reason for one expired graft, whether it is available, and why
 /// its checkout could not be verified when it is missing or replaced, or
 /// could not be slimmed. The report of a `pre-archive` hook run for the
@@ -3670,6 +3831,7 @@ fn prune_one(
     host: &mut dyn PruneHost,
     hooks: &mut Vec<Value>,
     slimmed: &mut Option<usize>,
+    idle: &mut IdleArchive,
 ) -> Result<(&'static str, bool, Option<String>)> {
     if apply && r.retiring_to() == Some(Status::Dropped) {
         let _lock = open_existing_lock(p, &r.name)?;
@@ -3693,6 +3855,8 @@ fn prune_one(
     let unverified = endpoint.as_ref().err().map(|error| format!("{error:#}"));
     let reason = if r.locked.is_some() {
         "locked"
+    } else if r.status == Status::Pending && r.retiring_to().is_none() {
+        return prune_unfinished(p, r, apply, unverified);
     } else if r.plan.is_some() || r.transition.is_some() || r.status == Status::Pending {
         "transition_in_progress"
     } else if !available {
@@ -3717,13 +3881,24 @@ fn prune_one(
                     // tell whether it changed since.
                     let mut seen = git_state(&r.path).ok();
                     let (mut reason, mut slim) = eligibility(p, r, endpoint?);
-                    // The hook runs for a graft prune would delete, and for
-                    // one kept back only by untracked files, which may be the
-                    // hook's own to remove. A graft kept for changes to
-                    // tracked files, an operation in progress, its commits,
-                    // refs or stash is left as it is, hook unrun.
+                    // The owner's --archive-idle archives a graft kept for
+                    // its work once idle, judged before any hook runs, as a
+                    // hook may touch its files.
+                    if let Some(after) = idle.after
+                        && matches!(reason, Some("dirty" | "changed"))
+                    {
+                        idle.refused =
+                            idle_refusal(r, after).unwrap_or(Some("activity_unverified"));
+                    }
+                    let archive = idle.after.is_some() && idle.refused.is_none();
+                    // The hook runs for a graft prune would delete or
+                    // archive, and for one kept back only by untracked files,
+                    // which may be the hook's own to remove. A graft kept for
+                    // changes to tracked files, an operation in progress, its
+                    // commits, refs or stash is left as it is, hook unrun.
                     if apply
                         && (reason.is_none()
+                            || archive && matches!(reason, Some("dirty" | "changed"))
                             || reason == Some("dirty") && hook_may_clear(p, r).unwrap_or(false))
                     {
                         let entries = host.pre_archive(r)?;
@@ -3762,6 +3937,12 @@ fn prune_one(
                         }
                     }
                     match (reason, seen) {
+                        (Some("dirty" | "changed"), _) if archive && apply => {
+                            begin_retirement(p, r, Status::Dropped, None, Keep::Archive)?;
+                            idle.recovery_lease = Some(r.lease.clone());
+                            "archived"
+                        }
+                        (Some("dirty" | "changed"), _) if archive => "archive_eligible",
                         (Some(reason), _) => reason,
                         (None, None) => "git_state_unverified",
                         (None, Some(seen)) if apply => {
@@ -4104,7 +4285,7 @@ pub(in crate::workspace) mod tests {
             })
         };
         for apply in [false, true] {
-            let reasons: Vec<_> = prune_with(p, apply, &mut hook)?
+            let reasons: Vec<_> = prune_with(p, apply, None, &mut hook)?
                 .into_iter()
                 .map(|s| (s.name, s.reason.unwrap_or_default(), s.slimmed))
                 .collect();
@@ -4240,7 +4421,7 @@ pub(in crate::workspace) mod tests {
         let before = [work_in(&built.path)?, work_in(&littered.path)?];
 
         let mut host = SkippingHost(Vec::new());
-        let applied = prune_with(p, true, &mut host)?;
+        let applied = prune_with(p, true, None, &mut host)?;
         let reasons: Vec<_> = applied
             .iter()
             .map(|s| (s.name.as_str(), s.reason.unwrap_or_default(), s.slimmed))
@@ -4294,6 +4475,7 @@ pub(in crate::workspace) mod tests {
         let applied = prune_with(
             p,
             true,
+            None,
             &mut RenewingHost {
                 p,
                 renew: "b-renewed",
@@ -4742,6 +4924,7 @@ pub(in crate::workspace) mod tests {
                 apply,
                 purge_cache: false,
                 purge_archives: None,
+                archive_idle: None,
                 background: false,
                 skip_hooks: false,
             },
@@ -6290,7 +6473,7 @@ pub(in crate::workspace) mod tests {
 
         // A preview checks the grafts as they are and runs no hook.
         assert_eq!(
-            reasons(&prune_with(p, false, &mut hook)?),
+            reasons(&prune_with(p, false, None, &mut hook)?),
             [
                 own("clean", "eligible", 0),
                 own("littered", "dirty", 0),
@@ -6299,7 +6482,7 @@ pub(in crate::workspace) mod tests {
             ]
         );
         let before = work_in(&refused.path)?;
-        let applied = prune_with(p, true, &mut hook)?;
+        let applied = prune_with(p, true, None, &mut hook)?;
         assert_eq!(
             reasons(&applied),
             [
@@ -6318,7 +6501,7 @@ pub(in crate::workspace) mod tests {
 
         // Prune stops at once when the project lock could not be taken again.
         let again = f.expired_at_base("again")?;
-        let stopped = prune_with(p, true, &mut |_: &Record| {
+        let stopped = prune_with(p, true, None, &mut |_: &Record| {
             Err(anyhow::anyhow!("lock failed").context(super::super::hook::Unlocked))
         });
         assert!(stopped.is_err_and(|error| error.is::<super::super::hook::Unlocked>()));
@@ -6360,7 +6543,7 @@ pub(in crate::workspace) mod tests {
             let _ = fs::remove_file(r.path.join("made-by-setup"));
             Ok(vec![json!({"event": "pre-archive", "status": "ok"})])
         };
-        let mut reasons: Vec<_> = prune_with(p, true, &mut hook)?
+        let mut reasons: Vec<_> = prune_with(p, true, None, &mut hook)?
             .into_iter()
             .map(|e| (e.name, e.reason.unwrap_or_default(), e.hooks.len()))
             .collect();
@@ -6479,6 +6662,100 @@ pub(in crate::workspace) mod tests {
         assert!(!retried.path.exists());
         let public = serde_json::to_value(recoverable(p)?)?;
         assert!(!serde_json::to_string(&public)?.contains(&lease));
+        Ok(())
+    }
+
+    #[test]
+    fn prune_archives_an_expired_unfinished_creation_whole() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        let lease = Uuid::new_v4().to_string();
+        let again = || reserve(p, "pending", Some(&lease), None, Some("agent"), Value::Null);
+        let mut left = again()?;
+        fs::write(left.path.join("partial"), "keep it")?;
+        let marked = fs::read(left.path.join(".git/index.lock"))?;
+        // Until its lease expires, prune leaves it for a retry.
+        assert!(prune(p, true)?.is_empty());
+
+        left.heartbeat = 0;
+        persist(p, &left)?;
+        // Another command still building it holds its lock.
+        {
+            let _building = workspace_lock(p, "pending")?;
+            for apply in [false, true] {
+                assert_eq!(prune(p, apply)?[0].reason, Some("busy"));
+            }
+        }
+        assert_eq!(prune(p, false)?[0].reason, Some("archive_eligible"));
+        assert_eq!(load(p, "pending")?.lease, lease);
+        assert_eq!(fs::read_to_string(left.path.join("partial"))?, "keep it");
+
+        let pruned = prune(p, true)?;
+        assert_eq!(
+            (pruned[0].reason, pruned[0].available),
+            (Some("archived"), false)
+        );
+        assert!(!exists(&left.path)? && prune(p, true)?.is_empty());
+
+        // The request can still be retried, and names what was archived.
+        let retried = again()?;
+        assert_eq!((&retried.lease, &retried.path), (&lease, &left.path));
+        let attempts = archived_attempts(p, &retried)?;
+        assert_eq!(attempts.len(), 1, "{attempts:?}");
+        let archive = PathBuf::from(attempts[0]["archive_path"].as_str().context("archive")?);
+        assert_eq!(fs::read_to_string(archive.join("partial"))?, "keep it");
+        assert_eq!(fs::read(archive.join(".git/index.lock"))?, marked);
+        // The archive expires like any other.
+        assert_eq!(purge_archived(p, 0, true)?.len(), 1);
+        assert!(!exists(&archive)? && exists(&retried.path)?);
+        Ok(())
+    }
+
+    #[test]
+    fn prune_archives_a_creation_stopped_while_placed_and_keeps_foreign_paths() -> Result<()> {
+        let f = Fixture::new()?;
+        let p = &f.project;
+        // Stopped before the graft was moved to its path, which stayed free
+        // for one and was taken by something else for the other.
+        let mut placed = Vec::new();
+        for name in ["free", "taken", "gone"] {
+            let mut r = reserve(p, name, None, None, Some("agent"), Value::Null)?;
+            let stage = p.root.join(format!(".pending-{name}"));
+            fs::write(r.path.join("partial"), name)?;
+            rename_exclusive(&r.path, &stage)?;
+            r.transition = Some(Transition::Place {
+                from: stage.clone(),
+            });
+            r.heartbeat = 0;
+            persist(p, &r)?;
+            placed.push((r, stage));
+        }
+        fs::create_dir(&placed[1].0.path)?;
+        fs::write(placed[1].0.path.join("foreign"), "foreign contents")?;
+        fs::remove_dir_all(&placed[2].1)?;
+
+        for (apply, reason) in [(false, "archive_eligible"), (true, "archived")] {
+            let reasons: std::collections::HashMap<_, _> = prune(p, apply)?
+                .into_iter()
+                .map(|entry| (entry.name, entry.reason))
+                .collect();
+            assert_eq!(reasons["free"], Some(reason));
+            assert_eq!(reasons["taken"], Some(reason));
+            assert_eq!(reasons["gone"], Some("missing_or_replaced"));
+        }
+        let records = scan(p)?.records;
+        for (r, stage) in &placed[..2] {
+            let kept = records.iter().find(|kept| kept.id == r.id).unwrap();
+            let archive = kept.archive.as_ref().context("missing archive")?;
+            assert_eq!(fs::read_to_string(archive.join("partial"))?, r.name);
+            assert!(!exists(stage)?);
+        }
+        assert_eq!(
+            fs::read_to_string(placed[1].0.path.join("foreign"))?,
+            "foreign contents"
+        );
+        // One whose files are gone keeps its record and its lease.
+        assert_eq!(load(p, "gone")?.lease, placed[2].0.lease);
         Ok(())
     }
 

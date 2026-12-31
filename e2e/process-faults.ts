@@ -245,84 +245,93 @@ function addAll(ctx: Context, names: string[], extra: string[] = []): Promise<Ou
 }
 
 /**
- * Kill an `add` and every process it started inside one creation window,
- * as a crash would. The test then writes an agent's work into the leftover
- * attempt. A retry must archive that attempt byte for byte, build a complete
- * graft, and restore must refuse the archive the retry reported, untouched.
+ * Kill an `add` of `interrupted` and every process it started inside one
+ * creation window, as a crash would, and check what it leaves behind.
+ */
+async function killAdd(ctx: Context, history: 'local' | 'isolated', window: AddWindow): Promise<{
+  id: string; path: string; base: string; tracked: string[];
+}> {
+  if (process.platform === 'win32') ctx.unavailable('the fault hooks are POSIX shell scripts');
+  if (window === 'prepare' && !objectResult(ctx.cli(['doctor']).source_storage).native_clone) {
+    ctx.unavailable('isolated snapshots need a cloning file system');
+  }
+  const gate = new Gate(ctx, 'add');
+  const config = ctx.env.GIT_CONFIG_GLOBAL!;
+  writeFileSync(config, '[core]\n\tautocrlf = false\n[filter "strip-cr"]\n\tclean = tr -d \'\\\\r\'\n\tsmudge = cat\n');
+  write(ctx.repo, 'crlf.txt', 'line one\nline two\n');
+  const tracked = ['.gitignore', 'crlf.txt', 'tracked.txt'];
+  const env = { ...ctx.env };
+  if (window === 'checkout') {
+    // A smudge filter holds the checkout part way through its files.
+    const filter = join(ctx.root, 'hold-filter.sh');
+    writeFileSync(filter, ['#!/bin/sh', gate.shell(), 'exec cat', ''].join('\n'), { mode: 0o755 });
+    writeFileSync(config, `[filter "hold"]\n\tsmudge = '${filter}'\n\tclean = cat\n`, { flag: 'a' });
+    write(ctx.repo, '.gitattributes', '*.dat filter=hold\n');
+    write(ctx.repo, 'payload.dat', 'filtered payload\n');
+    tracked.push('.gitattributes', 'payload.dat');
+  }
+  const base = commit(ctx, ctx.repo, 'Files a killed add checks out');
+  const path = join(ctx.repo + '.graft', 'interrupted');
+  if (window !== 'checkout') {
+    // A Git wrapper first on PATH holds one command the add runs in the graft.
+    const { args, after } = windowCommands[window](base);
+    const git = `'${ctx.command('sh', ['-c', 'command -v git']).stdout.trim()}'`;
+    const bin = join(ctx.root, 'hold-git');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'git'), [
+      '#!/bin/sh',
+      'hold=',
+      `case " $* " in *" -C ${path} "*"${args} "*) hold=1 ;; esac`,
+      `[ -n "$hold" ] || exec ${git} "$@"`,
+      after ? `${git} "$@" || exit` : ':',
+      gate.shell(),
+      after ? 'exit 0' : `exec ${git} "$@"`,
+      '',
+    ].join('\n'), { mode: 0o755 });
+    env.PATH = bin + ':' + ctx.env.PATH;
+  }
+  const index = readFileSync(join(ctx.repo, '.git', 'index'));
+  const id = randomUUID();
+  gate.arm();
+  // Its own process group, so Git, the filter and the wrapper die with it.
+  const child = spawn(ctx.bin, ['--repo', ctx.repo, '--json', 'add', 'interrupted', '--history', history, '--request-id', id],
+    { cwd: ctx.repo, env, stdio: 'ignore', detached: true });
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  try {
+    await waitFor(() => existsSync(gate.reached) || child.exitCode !== null, `the ${window} step`);
+    assert(existsSync(gate.reached), `add finished before its ${window} step`);
+    process.kill(-child.pid!, 'SIGKILL');
+    await exited;
+  } finally {
+    gate.open();
+    if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid!, 'SIGKILL');
+    await exited;
+  }
+  // The primary is untouched by the interrupted add.
+  assert.equal(ctx.git(['rev-parse', 'HEAD']), base);
+  assert.deepEqual(readFileSync(join(ctx.repo, '.git', 'index')), index);
+  assert.equal(ctx.git(['status', '--porcelain']), '');
+  // Until its index is published, the attempt holds Graft's index lock,
+  // so Git cannot commit the files it lacks as deletions.
+  const pending = graftStatus(ctx, 'interrupted');
+  assert.equal(pending?.status, 'pending', JSON.stringify(pending));
+  assert.equal(pending?.path, path);
+  const lock = join(path, '.git', 'index.lock');
+  if (window === 'published') assert(!existsSync(lock), 'a published index kept its lock');
+  else assert.equal(readFileSync(lock, 'utf8'), 'git-graft creation\n');
+  return { id, path, base, tracked };
+}
+
+/**
+ * The test writes an agent's work into what a killed `add` left. A retry must
+ * archive that attempt byte for byte, build a complete graft, and restore
+ * must refuse the archive the retry reported, untouched.
  */
 export function killedAdd(history: 'local' | 'isolated', window: AddWindow): Scenario {
   return {
     name: `an add killed in its ${window} step with ${history} history is archived whole and rebuilt`,
     async run(ctx) {
-      if (process.platform === 'win32') ctx.unavailable('the fault hooks are POSIX shell scripts');
-      if (window === 'prepare' && !objectResult(ctx.cli(['doctor']).source_storage).native_clone) {
-        ctx.unavailable('isolated snapshots need a cloning file system');
-      }
-      const gate = new Gate(ctx, 'add');
-      const config = ctx.env.GIT_CONFIG_GLOBAL!;
-      writeFileSync(config, '[core]\n\tautocrlf = false\n[filter "strip-cr"]\n\tclean = tr -d \'\\\\r\'\n\tsmudge = cat\n');
-      write(ctx.repo, 'crlf.txt', 'line one\nline two\n');
-      const tracked = ['.gitignore', 'crlf.txt', 'tracked.txt'];
-      const env = { ...ctx.env };
-      if (window === 'checkout') {
-        // A smudge filter holds the checkout part way through its files.
-        const filter = join(ctx.root, 'hold-filter.sh');
-        writeFileSync(filter, ['#!/bin/sh', gate.shell(), 'exec cat', ''].join('\n'), { mode: 0o755 });
-        writeFileSync(config, `[filter "hold"]\n\tsmudge = '${filter}'\n\tclean = cat\n`, { flag: 'a' });
-        write(ctx.repo, '.gitattributes', '*.dat filter=hold\n');
-        write(ctx.repo, 'payload.dat', 'filtered payload\n');
-        tracked.push('.gitattributes', 'payload.dat');
-      }
-      const base = commit(ctx, ctx.repo, 'Files a killed add checks out');
-      const path = join(ctx.repo + '.graft', 'interrupted');
-      if (window !== 'checkout') {
-        // A Git wrapper first on PATH holds one command the add runs in the graft.
-        const { args, after } = windowCommands[window](base);
-        const git = `'${ctx.command('sh', ['-c', 'command -v git']).stdout.trim()}'`;
-        const bin = join(ctx.root, 'hold-git');
-        mkdirSync(bin);
-        writeFileSync(join(bin, 'git'), [
-          '#!/bin/sh',
-          'hold=',
-          `case " $* " in *" -C ${path} "*"${args} "*) hold=1 ;; esac`,
-          `[ -n "$hold" ] || exec ${git} "$@"`,
-          after ? `${git} "$@" || exit` : ':',
-          gate.shell(),
-          after ? 'exit 0' : `exec ${git} "$@"`,
-          '',
-        ].join('\n'), { mode: 0o755 });
-        env.PATH = bin + ':' + ctx.env.PATH;
-      }
-      const index = readFileSync(join(ctx.repo, '.git', 'index'));
-      const id = randomUUID();
-      gate.arm();
-      // Its own process group, so Git, the filter and the wrapper die with it.
-      const child = spawn(ctx.bin, ['--repo', ctx.repo, '--json', 'add', 'interrupted', '--history', history, '--request-id', id],
-        { cwd: ctx.repo, env, stdio: 'ignore', detached: true });
-      const exited = new Promise(resolve => child.once('exit', resolve));
-      try {
-        await waitFor(() => existsSync(gate.reached) || child.exitCode !== null, `the ${window} step`);
-        assert(existsSync(gate.reached), `add finished before its ${window} step`);
-        process.kill(-child.pid!, 'SIGKILL');
-        await exited;
-      } finally {
-        gate.open();
-        if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid!, 'SIGKILL');
-        await exited;
-      }
-      // The primary is untouched by the interrupted add.
-      assert.equal(ctx.git(['rev-parse', 'HEAD']), base);
-      assert.deepEqual(readFileSync(join(ctx.repo, '.git', 'index')), index);
-      assert.equal(ctx.git(['status', '--porcelain']), '');
-      // Until its index is published, the attempt holds Graft's index lock,
-      // so Git cannot commit the files it lacks as deletions.
-      const pending = graftStatus(ctx, 'interrupted');
-      assert.equal(pending?.status, 'pending', JSON.stringify(pending));
-      assert.equal(pending?.path, path);
-      const lock = join(path, '.git', 'index.lock');
-      if (window === 'published') assert(!existsSync(lock), 'a published index kept its lock');
-      else assert.equal(readFileSync(lock, 'utf8'), 'git-graft creation\n');
-
+      const { id, path, base, tracked } = await killAdd(ctx, history, window);
       // An agent's work in the leftover attempt survives everything below.
       const files = keep(path);
       assert.equal(ctx.fail(['add', 'interrupted', '--request-id', randomUUID()]).code, 'already_exists');
@@ -367,6 +376,51 @@ export function killedAdd(history: 'local' | 'isolated', window: AddWindow): Sce
       const removed = ctx.cli(['remove', 'interrupted', '--lease', String(restored.lease), '--discard']);
       assert.deepEqual(removed.archived_attempts, attempts);
       assertKept(archive, files);
+    },
+  };
+}
+
+/**
+ * Nobody read the lease of a killed `add`. Prune must leave it until it
+ * expires, then archive it byte for byte and free its name, and the archive
+ * must expire like any other.
+ */
+export function abandonedAdd(window: AddWindow): Scenario {
+  return {
+    name: `an add killed in its ${window} step whose lease is lost is archived by prune once expired`,
+    async run(ctx) {
+      const { id, path, base, tracked } = await killAdd(ctx, 'local', window);
+      const files = keep(path);
+      const archives = join(ctx.repo + '.graft', '.retired');
+      const reason = (...args: string[]): unknown => {
+        const { retained } = ctx.cli(['prune', ...args]);
+        assert(Array.isArray(retained));
+        return retained.map(objectResult).find(w => w.name === 'interrupted')?.reason;
+      };
+      assert.equal(reason('--apply'), undefined);
+      age(ctx);
+      assert.equal(reason(), 'archive_eligible');
+      assertKept(path, files);
+      const attempt = String(graftStatus(ctx, 'interrupted')?.id);
+      assert.equal(reason('--apply'), 'archived');
+      assert.equal(graftStatus(ctx, 'interrupted'), undefined);
+      assert(!existsSync(path));
+      assertKept(join(archives, attempt), files);
+
+      // Its name is free, and its own request can still be retried.
+      const other = ctx.cli(['add', 'interrupted', '--request-id', randomUUID()]);
+      assertComplete(ctx, path, base, tracked);
+      ctx.cli(['remove', 'interrupted', '--lease', String(other.lease)]);
+      const retried = ctx.cli(['add', 'interrupted', '--history', 'local', '--request-id', id]);
+      assert.equal(retried.lease, id);
+      assertComplete(ctx, path, base, tracked);
+      assert(Array.isArray(retried.archived_attempts));
+      assert.equal(retried.archived_attempts.length, 1);
+      assertKept(String(objectResult(retried.archived_attempts[0]).archive_path), files);
+
+      ctx.cli(['prune', '--apply', '--purge-archives', '0']);
+      assert(!existsSync(join(archives, attempt)));
+      assertComplete(ctx, path, base, tracked);
     },
   };
 }
@@ -813,6 +867,7 @@ export const cases: Scenario[] = [
     },
   })),
   ...(['initialize', 'prepare', 'checkout', 'published'] as const).map(window => killedAdd('isolated', window)),
+  ...(['initialize', 'checkout', 'published'] as const).map(abandonedAdd),
   {
     name: 'many adds with distinct names at once all build complete grafts',
     async run(ctx) {

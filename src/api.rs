@@ -210,56 +210,6 @@ pub struct ManagerName {
     pub manager: String,
 }
 
-#[cfg(test)]
-mod manager_tests {
-    use super::*;
-    use clap::Parser;
-
-    #[derive(Parser)]
-    struct RegisterCli {
-        #[command(flatten)]
-        args: RegisterManager,
-    }
-
-    #[test]
-    fn cli_accepts_repeated_cache_arguments_and_inputs() {
-        let parsed = RegisterCli::try_parse_from([
-            "test",
-            "pip",
-            "--cache-arg",
-            "--cache-dir={cache}",
-            "--cache-arg",
-            "{cache}",
-            "--input",
-            "requirements.txt",
-            "--input",
-            "pyproject.toml",
-        ])
-        .unwrap()
-        .args;
-        assert_eq!(
-            parsed.dependency.cache_args,
-            ["--cache-dir={cache}", "{cache}"]
-        );
-        assert_eq!(
-            parsed.dependency.inputs,
-            ["requirements.txt", "pyproject.toml"]
-        );
-        let json = serde_json::to_value(parsed).unwrap();
-        assert!(json.get("cache_args").is_some());
-        assert!(json.get("inputs").is_some());
-    }
-
-    #[test]
-    fn older_exec_json_and_minimal_registration_deserialize() {
-        let exec: Exec =
-            serde_json::from_value(json!({"name":"a","lease":"l","argv":["pwd"]})).unwrap();
-        assert!(exec.manager.is_none());
-        let args: RegisterManager = serde_json::from_value(json!({"manager":"pip"})).unwrap();
-        assert!(args.dependency.cache_args.is_empty() && args.dependency.inputs.is_empty());
-    }
-}
-
 #[derive(Debug, Args, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddDep {
@@ -521,6 +471,13 @@ pub struct Gc {
     /// recovery_days. Their archives and recovery records are deleted.
     #[arg(long, value_name = "DAYS")]
     pub purge_archives: Option<u64>,
+    /// Also archive expired grafts kept for their work once idle at least this many days: no
+    /// command with their lease, Git change or change to a file holding their work, and no
+    /// process working in them. For the repository's owner, to retire grafts whose session
+    /// ended without merging or removing them. The reply gives each archived graft's
+    /// recovery_lease for restore. Not offered over MCP.
+    #[arg(long, value_name = "DAYS", value_parser = clap::value_parser!(u64).range(1..))]
+    pub archive_idle: Option<u64>,
     /// Run as the cleanup Graft starts on its own after add, merge and
     /// remove: at most one at a time, a full prune at most hourly.
     #[arg(long, hide = true)]
@@ -556,4 +513,54 @@ pub fn error_json(e: &anyhow::Error) -> Value {
     let kind = e.downcast_ref::<Fault>();
     json!({"code": kind.map_or("operation_failed", |f| f.code), "message": format!("{e:#}"),
            "details": kind.map(|f| &f.details)})
+}
+
+#[cfg(test)]
+mod manager_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct RegisterCli {
+        #[command(flatten)]
+        args: RegisterManager,
+    }
+
+    #[test]
+    fn cli_accepts_repeated_cache_arguments_and_inputs() {
+        let parsed = RegisterCli::try_parse_from([
+            "test",
+            "pip",
+            "--cache-arg",
+            "--cache-dir={cache}",
+            "--cache-arg",
+            "{cache}",
+            "--input",
+            "requirements.txt",
+            "--input",
+            "pyproject.toml",
+        ])
+        .unwrap()
+        .args;
+        assert_eq!(
+            parsed.dependency.cache_args,
+            ["--cache-dir={cache}", "{cache}"]
+        );
+        assert_eq!(
+            parsed.dependency.inputs,
+            ["requirements.txt", "pyproject.toml"]
+        );
+        let json = serde_json::to_value(parsed).unwrap();
+        assert!(json.get("cache_args").is_some());
+        assert!(json.get("inputs").is_some());
+    }
+
+    #[test]
+    fn older_exec_json_and_minimal_registration_deserialize() {
+        let exec: Exec =
+            serde_json::from_value(json!({"name":"a","lease":"l","argv":["pwd"]})).unwrap();
+        assert!(exec.manager.is_none());
+        let args: RegisterManager = serde_json::from_value(json!({"manager":"pip"})).unwrap();
+        assert!(args.dependency.cache_args.is_empty() && args.dependency.inputs.is_empty());
+    }
 }

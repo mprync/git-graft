@@ -23,8 +23,8 @@ mod discovery;
 mod mixed;
 pub(super) mod tip;
 pub(crate) use cache::{
-    DIR as HISTORY_CACHE_DIR, MARKER as HISTORY_CACHE_MARKER, history_cache_root,
-    verify_history_cache_generation,
+    DIR as HISTORY_CACHE_DIR, MARKER as HISTORY_CACHE_MARKER, history_cache_base,
+    history_cache_last_used, history_cache_root, verify_history_cache_generation,
 };
 
 #[derive(Clone, Copy)]
